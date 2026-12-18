@@ -1,0 +1,56 @@
+#!/bin/bash
+set -euo pipefail
+[[ $EUID -ne 0 ]] || { echo "Run Jing as your normal user." >&2; exit 77; }
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
+mole="$root/Vendor/Mole/bin"
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin
+export MOLE_DELETE_MODE=trash HOMEBREW_NO_AUTO_UPDATE=1
+# Never inherit the upstream test-only bypass of interactive confirmation.
+unset MOLE_TEST_MODE MOLE_TEST_NO_AUTH MOLE_TEST_TRASH_DIR MOLE_DRY_RUN SUDO_USER
+usage() {
+    cat <<'HELP'
+Jing · macOS
+  jing clean [--full]                    JSON, user caches/logs or broad dry run
+  jing clean --apply                     choose numbered items, then confirm Trash
+  jing clean --whitelist                 edit shared Mole protections
+  jing uninstall --list                 app inventory as JSON
+  jing uninstall /Applications/App.app  JSON with ownership and review policy
+  jing uninstall --apply [/path/App.app ...]     interactive Mole review, keep personal data
+  jing history [--limit N]              shared Mole history as JSON
+HELP
+}
+tty_only() { [[ -t 0 && -t 1 ]] || { echo 'An interactive terminal is required.' >&2; exit 77; }; }
+case "${1:-help}" in
+    help|-h|--help) usage; exit 0 ;;
+    history) shift; exec /bin/bash "$mole/history.sh" --json "$@" ;;
+    clean)
+        if [[ $# -eq 2 && $2 == --whitelist ]]; then
+            tty_only
+            exec /bin/bash "$mole/clean.sh" --whitelist
+        fi
+        if [[ ${2:-} == --apply ]]; then
+            tty_only
+            [[ $# -eq 2 ]] || exit 64
+            exec /bin/bash "$root/Engine/preview.sh" clean user --apply
+        fi
+        ;;
+    uninstall)
+        case "${2:-}" in
+            --list)
+                [[ $# -eq 2 ]] || exit 64
+                /bin/bash "$mole/uninstall.sh" --list | /bin/cat
+                exit ;;
+            --apply)
+                tty_only
+                shift 2
+                for name in "$@"; do
+                    [[ $name == /*.app && $name != *[[:cntrl:]]* ]] || { echo "Use the exact path from jing uninstall --list." >&2; exit 64; }
+                done
+                source "$mole/uninstall.sh"
+                source "$root/Engine/match.sh"
+                main --keep-data -- "$@"
+                exit ;;
+        esac ;;
+    *) usage >&2; exit 64 ;;
+esac
+exec /usr/bin/swift run --quiet --package-path "$root/Packages/JingCore" jing-plan "$root/Engine" "$@"

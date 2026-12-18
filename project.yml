@@ -1,0 +1,47 @@
+name: Jing
+options:
+  deploymentTarget:
+    macOS: "14.0"
+  developmentLanguage: zh-Hans
+packages:
+  JingCore:
+    path: Packages/JingCore
+targets:
+  Jing:
+    type: application
+    platform: macOS
+    sources:
+      - path: Jing
+      - path: Engine
+        type: folder
+        buildPhase: resources
+      - path: Vendor
+        type: folder
+        buildPhase: resources
+    entitlements:
+      path: Jing/Jing.entitlements
+      properties:
+        com.apple.security.automation.apple-events: true
+    dependencies:
+      - package: JingCore
+    settings:
+      base:
+        PRODUCT_NAME: Jing
+        ALWAYS_SEARCH_USER_PATHS: NO
+        SWIFT_VERSION: "6.0"
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.elijah7x.Jing
+        INFOPLIST_KEY_NSAppleEventsUsageDescription: 将你确认的项目通过访达移至废纸篓。
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.utilities
+        MARKETING_VERSION: 0.1.0
+        CURRENT_PROJECT_VERSION: 2
+        ENABLE_HARDENED_RUNTIME: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+      configs:
+        Debug:
+          ONLY_ACTIVE_ARCH: YES
+schemes:
+  Jing:
+    build:
+      targets:
+        Jing: all

@@ -1,0 +1,387 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		3B30B7365D698117BB2622B2 /* JingModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9F3C2F1DB322ADEF2EF8E18 /* JingModel.swift */; };
+		3E763BF4E4AAA49488518C8A /* JingChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3334EE2E77032F07FA88C87F /* JingChrome.swift */; };
+		411B7EB0FC9C30B111F598C4 /* Engine in Resources */ = {isa = PBXBuildFile; fileRef = BC4416CDE6AF420DA231AFCA /* Engine */; };
+		9CB5F12696BD9337FF80B80D /* JingApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 722BE2F4E8BEFD78B7C10E6E /* JingApp.swift */; };
+		9F89F0858BC64B79FE054FB2 /* Workspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = 401A79E31FC3B8EB1D4E19CA /* Workspace.swift */; };
+		B0C1062EDBDE9E3A7DF9C0FB /* Vendor in Resources */ = {isa = PBXBuildFile; fileRef = C01ADC8710E26E297086FE8C /* Vendor */; };
+		D89E95A72B6CEBC2F4DFCB06 /* PermissionCompanion.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96EBB1F1AA161625A842EEA5 /* PermissionCompanion.swift */; };
+		E235BA66B43074558E40438D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F54C695CBCB0838B940E9323 /* Assets.xcassets */; };
+		F057583D5C40D34F8B271724 /* ReviewViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 750B8EBE5B194E3A6A37159F /* ReviewViews.swift */; };
+		F1863ECC79AADAF78FF0A2ED /* JingCore in Frameworks */ = {isa = PBXBuildFile; productRef = A1990A23A3EAE22395A6F444 /* JingCore */; };
+		FDEE37956964F0C681E8124B /* JingArtworks.swift in Sources */ = {isa = PBXBuildFile; fileRef = E50D74AFBE3DD9E71721B013 /* JingArtworks.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		3334EE2E77032F07FA88C87F /* JingChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JingChrome.swift; sourceTree = "<group>"; };
+		401A79E31FC3B8EB1D4E19CA /* Workspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Workspace.swift; sourceTree = "<group>"; };
+		6728BC7A4D8FD0E22EBC5A3E /* Jing.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Jing.entitlements; sourceTree = "<group>"; };
+		722BE2F4E8BEFD78B7C10E6E /* JingApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JingApp.swift; sourceTree = "<group>"; };
+		750B8EBE5B194E3A6A37159F /* ReviewViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewViews.swift; sourceTree = "<group>"; };
+		96EBB1F1AA161625A842EEA5 /* PermissionCompanion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PermissionCompanion.swift; sourceTree = "<group>"; };
+		BC4416CDE6AF420DA231AFCA /* Engine */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Engine; sourceTree = SOURCE_ROOT; };
+		C01ADC8710E26E297086FE8C /* Vendor */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Vendor; sourceTree = SOURCE_ROOT; };
+		C037D346BF24A8F12A99D724 /* JingCore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = JingCore; path = Packages/JingCore; sourceTree = SOURCE_ROOT; };
+		E50D74AFBE3DD9E71721B013 /* JingArtworks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JingArtworks.swift; sourceTree = "<group>"; };
+		EB8F735F35BE49E4680F2E4F /* Jing.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Jing.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		F54C695CBCB0838B940E9323 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		F9F3C2F1DB322ADEF2EF8E18 /* JingModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JingModel.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		826EE38B489A589B026D62F6 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F1863ECC79AADAF78FF0A2ED /* JingCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		6A1BE3C152A3AE36BE5B5740 /* Packages */ = {
+			isa = PBXGroup;
+			children = (
+				C037D346BF24A8F12A99D724 /* JingCore */,
+			);
+			path = Packages;
+			sourceTree = "<group>";
+		};
+		BCBDC58984E5913DA838B088 /* Jing */ = {
+			isa = PBXGroup;
+			children = (
+				F54C695CBCB0838B940E9323 /* Assets.xcassets */,
+				6728BC7A4D8FD0E22EBC5A3E /* Jing.entitlements */,
+				722BE2F4E8BEFD78B7C10E6E /* JingApp.swift */,
+				E50D74AFBE3DD9E71721B013 /* JingArtworks.swift */,
+				3334EE2E77032F07FA88C87F /* JingChrome.swift */,
+				F9F3C2F1DB322ADEF2EF8E18 /* JingModel.swift */,
+				96EBB1F1AA161625A842EEA5 /* PermissionCompanion.swift */,
+				750B8EBE5B194E3A6A37159F /* ReviewViews.swift */,
+				401A79E31FC3B8EB1D4E19CA /* Workspace.swift */,
+			);
+			path = Jing;
+			sourceTree = "<group>";
+		};
+		DE8546FD06DC1A4618B468E5 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				EB8F735F35BE49E4680F2E4F /* Jing.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		ECF0A0E019CD593D69ECABF6 = {
+			isa = PBXGroup;
+			children = (
+				BC4416CDE6AF420DA231AFCA /* Engine */,
+				C01ADC8710E26E297086FE8C /* Vendor */,
+				BCBDC58984E5913DA838B088 /* Jing */,
+				6A1BE3C152A3AE36BE5B5740 /* Packages */,
+				DE8546FD06DC1A4618B468E5 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		531C2A1CA185D9F324F7DF74 /* Jing */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F697AFF5EDC72B91D8B4AFFA /* Build configuration list for PBXNativeTarget "Jing" */;
+			buildPhases = (
+				47CD1FC0C9F066174E9017BA /* Sources */,
+				61A140191C386D6E8532776C /* Resources */,
+				826EE38B489A589B026D62F6 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = Jing;
+			packageProductDependencies = (
+				A1990A23A3EAE22395A6F444 /* JingCore */,
+			);
+			productName = Jing;
+			productReference = EB8F735F35BE49E4680F2E4F /* Jing.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		87A5F0CB9E56869FDFA5777C /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+				};
+			};
+			buildConfigurationList = 5A3D948C8B24BB502F1E1FBD /* Build configuration list for PBXProject "Jing" */;
+			developmentRegion = "zh-Hans";
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				"zh-Hans",
+			);
+			mainGroup = ECF0A0E019CD593D69ECABF6;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				14A147AAB4DD25DB0978A8AC /* XCLocalSwiftPackageReference "Packages/JingCore" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = DE8546FD06DC1A4618B468E5 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				531C2A1CA185D9F324F7DF74 /* Jing */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		61A140191C386D6E8532776C /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E235BA66B43074558E40438D /* Assets.xcassets in Resources */,
+				411B7EB0FC9C30B111F598C4 /* Engine in Resources */,
+				B0C1062EDBDE9E3A7DF9C0FB /* Vendor in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		47CD1FC0C9F066174E9017BA /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				9CB5F12696BD9337FF80B80D /* JingApp.swift in Sources */,
+				FDEE37956964F0C681E8124B /* JingArtworks.swift in Sources */,
+				3E763BF4E4AAA49488518C8A /* JingChrome.swift in Sources */,
+				3B30B7365D698117BB2622B2 /* JingModel.swift in Sources */,
+				D89E95A72B6CEBC2F4DFCB06 /* PermissionCompanion.swift in Sources */,
+				F057583D5C40D34F8B271724 /* ReviewViews.swift in Sources */,
+				9F89F0858BC64B79FE054FB2 /* Workspace.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		076D7FCB7FDCDED09A2BBD64 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Jing/Jing.entitlements;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 2;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
+				INFOPLIST_KEY_NSAppleEventsUsageDescription = "将你确认的项目通过访达移至废纸篓。";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.elijah7x.Jing;
+				PRODUCT_NAME = Jing;
+				SDKROOT = macosx;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		3E85984CAE9941CF61B7D025 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		B4609796C44B4D8FEF6B4071 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		F59CE65BAC39C67472E45CA5 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Jing/Jing.entitlements;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 2;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
+				INFOPLIST_KEY_NSAppleEventsUsageDescription = "将你确认的项目通过访达移至废纸篓。";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.elijah7x.Jing;
+				PRODUCT_NAME = Jing;
+				SDKROOT = macosx;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		5A3D948C8B24BB502F1E1FBD /* Build configuration list for PBXProject "Jing" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				3E85984CAE9941CF61B7D025 /* Debug */,
+				B4609796C44B4D8FEF6B4071 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		F697AFF5EDC72B91D8B4AFFA /* Build configuration list for PBXNativeTarget "Jing" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				076D7FCB7FDCDED09A2BBD64 /* Debug */,
+				F59CE65BAC39C67472E45CA5 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		14A147AAB4DD25DB0978A8AC /* XCLocalSwiftPackageReference "Packages/JingCore" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/JingCore;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		A1990A23A3EAE22395A6F444 /* JingCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = JingCore;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 87A5F0CB9E56869FDFA5777C /* Project object */;
+}
