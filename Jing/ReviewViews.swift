@@ -1318,7 +1318,7 @@ struct CleanWorkspaceView: View {
 
             cleanStickyFooter
         }
-        .padding(.top, 44)
+        .padding(.top, 16)
     }
 
     private var cleanDetailHeader: some View {
@@ -1654,9 +1654,9 @@ private struct CleanItemRowView: View {
                             JingTag("需完全磁盘访问权限", style: .amber)
                         }
                         if isUserProtected {
-                            JingTag("已手动保护", style: .jade)
+                            JingTag("已设为保留", style: .jade)
                         } else if isKeptPersonalData {
-                            JingTag("已记入印记保护", style: .jade)
+                            JingTag("上次已保留", style: .jade)
                         }
                     }
 
@@ -1680,25 +1680,12 @@ private struct CleanItemRowView: View {
 
             HStack(spacing: 8) {
                 if canToggleProtect {
-                    JingCapsuleButton(
-                        isUserProtected ? "已保护" : "保护",
-                        scale: .small,
-                        isProtected: isUserProtected,
-                        disabled: busy
-                    ) {
+                    JingKeepButton(isKept: isUserProtected, busy: busy, visible: hovering) {
                         onProtect()
                     }
-                    .opacity(hovering || isUserProtected ? 1.0 : 0.78)
-                    .help(isUserProtected ? "从保护清单移除" : "加入保护清单")
                 }
 
-                JingCircleIconButton(
-                    systemImage: "arrow.up.forward.square",
-                    label: "在访达中显示",
-                    size: 24
-                ) {
-                    revealPathInFinder(row.path)
-                }
+                JingRevealButton(path: row.path, visible: hovering)
 
                 Text(JingFormat.bytes(row.bytes))
                     .font(.system(size: 12.5, weight: .regular))
@@ -1712,6 +1699,86 @@ private struct CleanItemRowView: View {
         .frame(minHeight: 48)
         .background(hovering && !row.blocked ? JingPalette.rowHover(scheme) : Color.clear)
         .onHover { hovering = $0 }
+    }
+}
+
+// MARK: - Quiet Row Actions (revealed on hover)
+
+/// "保留": keep this path permanently — future scans never pre-select or clean it.
+struct JingKeepButton: View {
+    let isKept: Bool
+    let busy: Bool
+    let visible: Bool
+    let action: () -> Void
+
+    var body: some View {
+        let shown = visible || isKept
+        JingCapsuleButton(
+            isKept ? "已保留" : "保留",
+            scale: .small,
+            isProtected: isKept,
+            disabled: busy
+        ) {
+            action()
+        }
+        .opacity(shown ? 1 : 0)
+        .allowsHitTesting(shown)
+        .help(isKept ? "取消保留，恢复正常扫描" : "始终保留此项：以后扫描不再勾选或清理")
+        .accessibilityHidden(!shown)
+    }
+}
+
+/// Borderless text action for section headers (e.g. 全选), ink-toned with a soft hover wash.
+struct JingQuietTextButton: View {
+    private let title: String
+    private let disabled: Bool
+    private let action: () -> Void
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovered = false
+
+    init(_ title: String, disabled: Bool = false, action: @escaping () -> Void) {
+        self.title = title
+        self.disabled = disabled
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12, weight: .regular))
+                .foregroundStyle(hovered ? JingPalette.inkPrimary(scheme) : JingPalette.inkSecondary(scheme))
+                .padding(.horizontal, 8)
+                .frame(height: 22)
+                .background(Capsule().fill(hovered ? JingPalette.rowHover(scheme) : Color.clear))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .onHover { hovered = $0 }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovered)
+    }
+}
+
+/// Low-frequency "show in Finder" affordance; stays invisible until its row is hovered.
+struct JingRevealButton: View {
+    let path: String
+    let visible: Bool
+    var label: String = "在访达中显示"
+    var size: CGFloat = 24
+
+    var body: some View {
+        JingCircleIconButton(
+            systemImage: "arrow.up.forward.square",
+            label: label,
+            size: size
+        ) {
+            revealPathInFinder(path)
+        }
+        .opacity(visible ? 1 : 0)
+        .allowsHitTesting(visible)
+        .accessibilityHidden(!visible)
     }
 }
 
@@ -1738,6 +1805,7 @@ struct UninstallWorkspaceView: View {
     @FocusState private var searchFocused: Bool
     @State private var bowlTapped = false
     @State private var isDropTargeted = false
+    @State private var anatomyHeaderHovered = false
     @State private var pendingAppDrop: PendingAppDrop?
 
     private var filteredInstalledApps: [JingAppInfo] {
@@ -1930,7 +1998,7 @@ struct UninstallWorkspaceView: View {
 
             uninstallStickyFooter
         }
-        .padding(.top, 42)
+        .padding(.top, 14)
     }
 
     private var leftAppListPane: some View {
@@ -1993,8 +2061,7 @@ struct UninstallWorkspaceView: View {
                         )
                     }
 
-                    ZenTray {
-                        VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: 2) {
                             HStack {
                                 Text("已安装应用")
                                     .font(.system(size: 11, weight: .medium))
@@ -2034,8 +2101,6 @@ struct UninstallWorkspaceView: View {
                                 }
                             }
                         }
-                        .padding(4)
-                    }
                 }
                 .padding(.bottom, 12)
             }
@@ -2085,8 +2150,8 @@ struct UninstallWorkspaceView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    // Anatomy Header ZenTray
-                    ZenTray {
+                    // Anatomy Header
+                    JingFlatSettingsTray {
                         HStack(spacing: 16) {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text(app.name)
@@ -2109,13 +2174,12 @@ struct UninstallWorkspaceView: View {
                                         .truncationMode(.middle)
                                         .help(app.path)
 
-                                    JingCircleIconButton(
-                                        systemImage: "arrow.up.forward.square",
+                                    JingRevealButton(
+                                        path: app.path,
+                                        visible: anatomyHeaderHovered,
                                         label: "在访达中显示应用",
                                         size: 22
-                                    ) {
-                                        revealPathInFinder(app.path)
-                                    }
+                                    )
                                 }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -2133,6 +2197,7 @@ struct UninstallWorkspaceView: View {
                         .padding(.horizontal, 18)
                         .padding(.vertical, 14)
                     }
+                    .onHover { anatomyHeaderHovered = $0 }
 
                     // Mode bar
                     HStack(spacing: 10) {
@@ -2186,7 +2251,7 @@ struct UninstallWorkspaceView: View {
 
                     // Anatomy sections or loading tray
                     if model.details[app.path] == nil {
-                        ZenTray {
+                        JingFlatSettingsTray {
                             HStack(spacing: 10) {
                                 if model.busy {
                                     ProgressView().controlSize(.small)
@@ -2211,6 +2276,7 @@ struct UninstallWorkspaceView: View {
                         if !appRows.isEmpty {
                             anatomySection(
                                 title: "应用本体",
+                                note: nil,
                                 rows: appRows,
                                 app: app,
                                 isAppBundleSection: true,
@@ -2222,7 +2288,8 @@ struct UninstallWorkspaceView: View {
 
                         if !safeRemnantRows.isEmpty {
                             anatomySection(
-                                title: "安全关联残留（默认勾选）",
+                                title: "关联残留",
+                                note: "可安全重建 · 默认勾选",
                                 rows: safeRemnantRows,
                                 app: app,
                                 isAppBundleSection: false,
@@ -2234,7 +2301,8 @@ struct UninstallWorkspaceView: View {
 
                         if !personalDataRows.isEmpty {
                             anatomySection(
-                                title: "个人资料（需手动复核 · 未勾选将记入印记保护）",
+                                title: "个人资料",
+                                note: "默认不勾选 · 未勾选的下次仍保留",
                                 rows: personalDataRows,
                                 app: app,
                                 isAppBundleSection: false,
@@ -2246,7 +2314,8 @@ struct UninstallWorkspaceView: View {
 
                         if !restrictedRows.isEmpty {
                             anatomySection(
-                                title: "系统与受限项（只读说明）",
+                                title: "系统与受限项",
+                                note: "仅只读展示",
                                 rows: restrictedRows,
                                 app: app,
                                 isAppBundleSection: false,
@@ -2383,8 +2452,17 @@ struct UninstallWorkspaceView: View {
         )
     }
 
+    /// Generic per-row reasons that only repeat what the section header already says.
+    private static let sectionRedundantReasons: Set<String> = [
+        "安全可重建残留 · 默认勾选", "低风险可重建项",
+        "个人资料 · 需手动复核", "按需复核 · 默认不勾选", "建议按需复核", "按需复核",
+        "可重建缓存 · 建议按需复核",
+        "受保护项 · 仅只读展示", "硬保护路径 · 仅只读展示",
+    ]
+
     private func anatomySection(
         title: String,
+        note: String?,
         rows: [JingRow],
         app: JingAppInfo,
         isAppBundleSection: Bool,
@@ -2392,32 +2470,65 @@ struct UninstallWorkspaceView: View {
         mode: UninstallMode,
         isTrashed: Bool
     ) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Text(title)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(JingPalette.inkSecondary(scheme))
-                .padding(.horizontal, 4)
+        let modeLocksAppBundle = isAppBundleSection && (mode == .dataOnly || isTrashed)
+        let selectablePaths = Set(
+            rows.filter { !($0.blocked || modeLocksAppBundle) }.map(\.path)
+        )
+        let allSelected = !selectablePaths.isEmpty && selectablePaths.isSubset(of: model.selected)
 
-            ZenTray {
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(JingPalette.inkSecondary(scheme))
+
+                if let note {
+                    Text(note)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(JingPalette.inkTertiary(scheme))
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 8)
+
+                if selectablePaths.count >= 2 {
+                    JingQuietTextButton(allSelected ? "取消全选" : "全选", disabled: model.busy) {
+                        var next = model.selected
+                        if allSelected {
+                            next.subtract(selectablePaths)
+                        } else {
+                            next.formUnion(selectablePaths)
+                        }
+                        model.setChoicesForPage(.uninstall, next)
+                        savedChoicesByApp[app.path] = model.selected
+                    }
+                }
+            }
+            .padding(.horizontal, 4)
+
+            JingFlatSettingsTray {
                 VStack(spacing: 0) {
                     ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                         if index > 0 {
                             Rectangle()
-                                .fill(JingPalette.hairline(scheme))
-                                .frame(height: 1)
-                                .padding(.horizontal, 16)
+                                .fill(JingTheme.settingsHairline(scheme))
+                                .frame(height: 0.5)
+                                .padding(.leading, 48)
                         }
 
-                        let modeLocksAppBundle = isAppBundleSection && (mode == .dataOnly || isTrashed)
                         let effectiveLocked = row.blocked || modeLocksAppBundle
-                        let reasonText: String = {
+                        let reasonText: String? = {
                             if isAppBundleSection && isRunning {
                                 return "应用正在运行 · 退出后可移入废纸篓"
                             }
                             if isAppBundleSection && mode == .dataOnly && !isTrashed && !row.blocked {
                                 return "当前为仅清资料模式 · 保留应用本体"
                             }
-                            return JingFormat.cleanRowReasonText(for: row)
+                            if isAppBundleSection {
+                                return nil
+                            }
+                            let text = JingFormat.cleanRowReasonText(for: row)
+                            return Self.sectionRedundantReasons.contains(text) ? nil : text
                         }()
 
                         UninstallAnatomyRowView(
@@ -2682,7 +2793,7 @@ private struct UninstallAppListRow: View {
 private struct UninstallAnatomyRowView: View {
     let row: JingRow
     let title: String
-    let reasonText: String
+    let reasonText: String?
     let isLocked: Bool
     let isSelected: Bool
     let isAppBundle: Bool
@@ -2727,9 +2838,9 @@ private struct UninstallAnatomyRowView: View {
                             JingTag("应用正在运行", style: .amber)
                         }
                         if isUserProtected {
-                            JingTag("已手动保护", style: .jade)
+                            JingTag("已设为保留", style: .jade)
                         } else if isKeptPersonalData {
-                            JingTag("已记入印记保护", style: .jade)
+                            JingTag("上次已保留", style: .jade)
                         }
                     }
 
@@ -2740,10 +2851,12 @@ private struct UninstallAnatomyRowView: View {
                         .truncationMode(.middle)
                         .help(row.path)
 
-                    Text(reasonText)
-                        .font(.system(size: 12))
-                        .foregroundStyle(JingPalette.inkSecondary(scheme))
-                        .lineLimit(1)
+                    if let reasonText {
+                        Text(reasonText)
+                            .font(.system(size: 12))
+                            .foregroundStyle(JingPalette.inkSecondary(scheme))
+                            .lineLimit(1)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
@@ -2753,24 +2866,12 @@ private struct UninstallAnatomyRowView: View {
 
             HStack(spacing: 8) {
                 if canToggleProtect {
-                    JingCapsuleButton(
-                        isUserProtected ? "已保护" : "保护",
-                        scale: .small,
-                        isProtected: isUserProtected,
-                        disabled: busy
-                    ) {
+                    JingKeepButton(isKept: isUserProtected, busy: busy, visible: hovering) {
                         onProtect()
                     }
-                    .opacity(hovering || isUserProtected ? 1.0 : 0.78)
                 }
 
-                JingCircleIconButton(
-                    systemImage: "arrow.up.forward.square",
-                    label: "在访达中显示",
-                    size: 24
-                ) {
-                    revealPathInFinder(row.path)
-                }
+                JingRevealButton(path: row.path, visible: hovering)
 
                 Text(JingFormat.bytes(row.bytes))
                     .font(.system(size: 12.5, weight: .regular))
@@ -2889,7 +2990,7 @@ struct ConfirmActionSheet: View {
                 )
 
             if keptPersonalCount > 0 {
-                Text("未勾选的 \(keptPersonalCount) 项个人资料将保持原位，并记入本地印记保护。")
+                Text("未勾选的 \(keptPersonalCount) 项个人资料将保持原位，下次默认保留。")
                     .font(.system(size: 12))
                     .foregroundStyle(JingPalette.inkSecondary(scheme))
                     .monospacedDigit()

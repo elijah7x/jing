@@ -1,5 +1,141 @@
 import AppKit
+import Observation
 import SwiftUI
+
+// MARK: - Notifications & Preferences
+
+extension Notification.Name {
+    static let jingOpenSettings = Notification.Name("com.elijah7x.Jing.openSettings")
+}
+
+@MainActor
+@Observable
+final class JingPreferences {
+    static let shared = JingPreferences()
+    nonisolated static let defaultBackdropOpacity: Double = 0.75
+    private static let backdropOpacityKey = "windowBackdropOpacity"
+    private static let autoUpdateKey = "autoUpdateEnabled"
+
+    /// Silently check on launch and periodically; install automatically when idle.
+    var autoUpdateEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(autoUpdateEnabled, forKey: Self.autoUpdateKey)
+        }
+    }
+
+    var backdropOpacity: Double {
+        didSet {
+            let clamped = Self.clampOpacity(backdropOpacity)
+            if backdropOpacity != clamped {
+                backdropOpacity = clamped
+                return
+            }
+            UserDefaults.standard.set(clamped, forKey: Self.backdropOpacityKey)
+        }
+    }
+
+    private init() {
+        let initial: Double
+        if let saved = UserDefaults.standard.object(forKey: Self.backdropOpacityKey) as? Double {
+            initial = Self.clampOpacity(saved)
+        } else {
+            initial = Self.defaultBackdropOpacity
+        }
+        backdropOpacity = initial
+        autoUpdateEnabled = UserDefaults.standard.object(forKey: Self.autoUpdateKey) as? Bool ?? true
+    }
+
+    var isDefaultBackdropOpacity: Bool {
+        abs(backdropOpacity - Self.defaultBackdropOpacity) < 0.005
+    }
+
+    func resetBackdropOpacity() {
+        backdropOpacity = Self.defaultBackdropOpacity
+    }
+
+    private static func clampOpacity(_ value: Double) -> Double {
+        guard value.isFinite else { return defaultBackdropOpacity }
+        return min(max(value, 0.0), 1.0)
+    }
+}
+
+// MARK: - Relaunch Continuity
+
+struct JingRelaunchSnapshot: Sendable {
+    let showingSettings: Bool
+    let pageRaw: String
+    let companionPresented: Bool
+    let companionModeRaw: String
+    let companionKindRaw: String
+    let manualOverrideX: Double?
+    let manualOverrideY: Double?
+}
+
+@MainActor
+enum JingRelaunchState {
+    private static let terminatedAtKey = "Jing.Relaunch.terminatedAt"
+    private static let showingSettingsKey = "Jing.Relaunch.showingSettings"
+    private static let pageRawKey = "Jing.Relaunch.pageRaw"
+    private static let companionPresentedKey = "Jing.Relaunch.companionPresented"
+    private static let companionModeRawKey = "Jing.Relaunch.companionModeRaw"
+    private static let companionKindRawKey = "Jing.Relaunch.companionKindRaw"
+    private static let manualOverrideXKey = "Jing.Relaunch.manualOverrideX"
+    private static let manualOverrideYKey = "Jing.Relaunch.manualOverrideY"
+
+    private static var resolvedLaunchSnapshot = false
+    private static var cachedLaunchSnapshot: JingRelaunchSnapshot?
+
+    static var launchSnapshot: JingRelaunchSnapshot? {
+        if !resolvedLaunchSnapshot {
+            resolvedLaunchSnapshot = true
+            let defaults = UserDefaults.standard
+            let terminatedAt = defaults.double(forKey: terminatedAtKey)
+            defaults.removeObject(forKey: terminatedAtKey)
+
+            if terminatedAt > 0 && Date().timeIntervalSince1970 - terminatedAt <= 15.0 {
+                cachedLaunchSnapshot = JingRelaunchSnapshot(
+                    showingSettings: defaults.bool(forKey: showingSettingsKey),
+                    pageRaw: defaults.string(forKey: pageRawKey) ?? "clean",
+                    companionPresented: defaults.bool(forKey: companionPresentedKey),
+                    companionModeRaw: defaults.string(forKey: companionModeRawKey) ?? "",
+                    companionKindRaw: defaults.string(forKey: companionKindRawKey) ?? "",
+                    manualOverrideX: defaults.object(forKey: manualOverrideXKey) as? Double,
+                    manualOverrideY: defaults.object(forKey: manualOverrideYKey) as? Double
+                )
+            }
+        }
+        return cachedLaunchSnapshot
+    }
+
+    static func recordWorkspace(showingSettings: Bool, page: JingPage) {
+        let defaults = UserDefaults.standard
+        defaults.set(showingSettings, forKey: showingSettingsKey)
+        defaults.set(page == .uninstall ? "uninstall" : "clean", forKey: pageRawKey)
+    }
+
+    static func recordCompanion(
+        isPresented: Bool,
+        modeRaw: String,
+        activeKindRaw: String,
+        manualOffset: CGPoint?
+    ) {
+        let defaults = UserDefaults.standard
+        defaults.set(isPresented, forKey: companionPresentedKey)
+        defaults.set(modeRaw, forKey: companionModeRawKey)
+        defaults.set(activeKindRaw, forKey: companionKindRawKey)
+        if let manualOffset, manualOffset.x.isFinite, manualOffset.y.isFinite {
+            defaults.set(Double(manualOffset.x), forKey: manualOverrideXKey)
+            defaults.set(Double(manualOffset.y), forKey: manualOverrideYKey)
+        } else {
+            defaults.removeObject(forKey: manualOverrideXKey)
+            defaults.removeObject(forKey: manualOverrideYKey)
+        }
+    }
+
+    static func markTerminating() {
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: terminatedAtKey)
+    }
+}
 
 // MARK: - Window Chrome & Translucency Primitives
 
@@ -53,6 +189,8 @@ struct JingWindowConfigurator: NSViewRepresentable {
                 return
             }
 
+            JingTitlebarMetrics.shared.capture(from: window)
+
             let windowID = ObjectIdentifier(window)
             let desiredBackground = NSColor.white.withAlphaComponent(0.000001)
             let needsUpdate = configuredWindowID != windowID
@@ -63,10 +201,14 @@ struct JingWindowConfigurator: NSViewRepresentable {
                 || window.titlebarSeparatorStyle != .none
                 || !window.hasShadow
                 || window.isMovableByWindowBackground
+                || window.frameAutosaveName != "JingMainWindow"
 
             guard needsUpdate else { return }
             configuredWindowID = windowID
 
+            if window.frameAutosaveName != "JingMainWindow" {
+                _ = window.setFrameAutosaveName("JingMainWindow")
+            }
             window.styleMask.insert(.fullSizeContentView)
             window.isOpaque = false
             window.backgroundColor = desiredBackground
@@ -77,7 +219,38 @@ struct JingWindowConfigurator: NSViewRepresentable {
             window.isMovableByWindowBackground = false
             window.autorecalculatesKeyViewLoop = true
             window.invalidateShadow()
+            JingTitlebarMetrics.shared.capture(from: window)
         }
+    }
+}
+
+/// Live traffic-light geometry so titlebar-row controls (gear, back) share one optical row
+/// and mirror the close button's inset on the trailing edge.
+@MainActor
+@Observable
+final class JingTitlebarMetrics {
+    static let shared = JingTitlebarMetrics()
+
+    /// Vertical centre of the traffic lights, measured from the window's top edge.
+    private(set) var rowCenterY: CGFloat = 14
+    /// Horizontal centre of the close button, measured from the window's leading edge.
+    private(set) var closeCenterX: CGFloat = 14
+    /// Trailing edge of the zoom button, measured from the window's leading edge.
+    private(set) var zoomMaxX: CGFloat = 68
+
+    func capture(from window: NSWindow) {
+        guard let close = window.standardWindowButton(.closeButton),
+              let zoom = window.standardWindowButton(.zoomButton) else { return }
+        let height = window.frame.height
+        let closeRect = close.convert(close.bounds, to: nil)
+        let zoomRect = zoom.convert(zoom.bounds, to: nil)
+        guard closeRect.width > 0, height > 0 else { return }
+        let centerY = (height - closeRect.midY).rounded()
+        let centerX = closeRect.midX.rounded()
+        let maxX = zoomRect.maxX.rounded()
+        if abs(centerY - rowCenterY) > 0.5 { rowCenterY = centerY }
+        if abs(centerX - closeCenterX) > 0.5 { closeCenterX = centerX }
+        if abs(maxX - zoomMaxX) > 0.5 { zoomMaxX = maxX }
     }
 }
 
@@ -88,9 +261,16 @@ struct JingWindowBackdropView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
+    var opacity: Double = JingPreferences.defaultBackdropOpacity
+
+    init(opacity: Double = JingPreferences.defaultBackdropOpacity) {
+        self.opacity = opacity
+    }
+
     var body: some View {
         let shape = ContainerRelativeShape()
-        if reduceTransparency {
+        let t = opacity.isFinite ? min(max(opacity, 0), 1) : JingPreferences.defaultBackdropOpacity
+        if reduceTransparency || t >= 0.98 {
             shape.fill(JingTheme.solidCanvasFallback(scheme))
         } else if #available(macOS 26.0, *) {
             shape
@@ -98,12 +278,12 @@ struct JingWindowBackdropView: View {
                 .glassEffect(in: shape)
                 .materialActiveAppearance(.active)
                 .overlay {
-                    shape.fill(JingTheme.canvasFill(scheme))
+                    shape.fill(JingTheme.backdropVeil(scheme, opacity: t))
                 }
         } else {
             BehindWindowBlurView(material: .hudWindow, blendingMode: .behindWindow)
                 .overlay {
-                    JingTheme.canvasFill(scheme)
+                    JingTheme.backdropVeil(scheme, opacity: t)
                 }
         }
     }
@@ -278,6 +458,47 @@ enum JingTheme {
         )
     }
 
+    static func backdropVeil(_ scheme: ColorScheme, opacity: Double) -> LinearGradient {
+        let t = opacity.isFinite ? min(max(opacity, 0), 1) : JingPreferences.defaultBackdropOpacity
+        let start = UnitPoint(x: 0.29, y: 0.0)
+        let end = UnitPoint(x: 0.71, y: 1.0)
+
+        let stockTop: Double
+        let stockBottom: Double
+        if scheme == .dark {
+            stockTop = 0.26
+            stockBottom = 0.22
+        } else {
+            stockTop = 0.18
+            stockBottom = 0.14
+        }
+
+        let top: Double
+        let bottom: Double
+        if t <= 0.5 {
+            let u = t / 0.5
+            top = stockTop * u
+            bottom = stockBottom * u
+        } else {
+            let u = (t - 0.5) / 0.5
+            top = stockTop + (1.0 - stockTop) * u
+            bottom = stockBottom + (1.0 - stockBottom) * u
+        }
+
+        if scheme == .dark {
+            return LinearGradient(
+                colors: [srgb(24, 29, 36, top), srgb(18, 23, 30, bottom)],
+                startPoint: start,
+                endPoint: end
+            )
+        }
+        return LinearGradient(
+            colors: [srgb(246, 249, 253, top), srgb(240, 245, 251, bottom)],
+            startPoint: start,
+            endPoint: end
+        )
+    }
+
     static func companionFill(_ scheme: ColorScheme) -> LinearGradient {
         let start = UnitPoint(x: 0.33, y: 0.0)
         let end = UnitPoint(x: 0.67, y: 1.0)
@@ -309,6 +530,18 @@ enum JingTheme {
 
     static func trayBorder(_ scheme: ColorScheme) -> Color {
         scheme == .dark ? Color.white.opacity(0.055) : Color.white.opacity(0.48)
+    }
+
+    static func settingsTrayFill(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color.white.opacity(0.048) : srgb(24, 34, 48, 0.042)
+    }
+
+    static func settingsHairline(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color.white.opacity(0.065) : srgb(24, 34, 48, 0.065)
+    }
+
+    static func settingsIconTileFill(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color.white.opacity(0.060) : srgb(24, 34, 48, 0.045)
     }
 
     static func rowHover(_ scheme: ColorScheme) -> Color {
@@ -346,16 +579,38 @@ enum JingTheme {
 
     fileprivate static func prominentFill(_ scheme: ColorScheme, hovered: Bool) -> Color {
         if scheme == .dark {
-            return srgb(74, 148, 236, hovered ? 0.23 : 0.17)
+            return srgb(232, 238, 246, hovered ? 0.95 : 0.88)
         }
-        return srgb(206, 228, 252, hovered ? 0.76 : 0.60)
+        return srgb(32, 42, 54, hovered ? 0.94 : 0.86)
     }
 
-    fileprivate static func prominentBorder(_ scheme: ColorScheme, hovered: Bool) -> Color {
+    fileprivate static func prominentForeground(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? srgb(20, 26, 34, 0.96) : srgb(248, 250, 253, 0.96)
+    }
+
+    fileprivate static func prominentBorder(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color.white.opacity(0.18) : Color.white.opacity(0.14)
+    }
+
+    fileprivate static func prominentShadow(_ scheme: ColorScheme, hovered: Bool) -> Color {
         if scheme == .dark {
-            return srgb(112, 182, 248, hovered ? 0.38 : 0.28)
+            return Color.black.opacity(hovered ? 0.22 : 0.14)
         }
-        return srgb(64, 136, 224, hovered ? 0.38 : 0.28)
+        return Color.black.opacity(hovered ? 0.14 : 0.08)
+    }
+
+    fileprivate static func capsuleDefaultFill(_ scheme: ColorScheme, hovered: Bool) -> Color {
+        if scheme == .dark {
+            return Color.white.opacity(hovered ? 0.12 : 0.072)
+        }
+        return srgb(24, 34, 48, hovered ? 0.11 : 0.062)
+    }
+
+    fileprivate static func capsuleDefaultBorder(_ scheme: ColorScheme, hovered: Bool) -> Color {
+        if scheme == .dark {
+            return Color.white.opacity(hovered ? 0.12 : 0.08)
+        }
+        return srgb(24, 34, 48, hovered ? 0.095 : 0.055)
     }
 
     fileprivate static func dangerHoverFill(_ scheme: ColorScheme) -> Color {
@@ -411,11 +666,38 @@ struct ZenTray<Content: View>: View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         content
             .padding(padding)
-            .background(shape.fill(JingTheme.trayFill(scheme)))
+            // Unified with the settings tray: borderless, shadowless, faint ink-gray wash.
+            .background(shape.fill(JingTheme.settingsTrayFill(scheme)))
             .clipShape(shape)
-            .overlay(
-                shape.strokeBorder(JingTheme.trayBorder(scheme), lineWidth: 1)
-            )
+    }
+}
+
+// MARK: - Hushwood Flat Shadowless Settings Tray
+
+@MainActor
+struct JingFlatSettingsTray<Content: View>: View {
+    @Environment(\.colorScheme) private var scheme
+
+    private let padding: CGFloat
+    private let cornerRadius: CGFloat
+    private let content: Content
+
+    init(
+        padding: CGFloat = 0,
+        cornerRadius: CGFloat = 16,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.padding = padding
+        self.cornerRadius = cornerRadius
+        self.content = content()
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        content
+            .padding(padding)
+            .background(shape.fill(JingTheme.settingsTrayFill(scheme)))
+            .clipShape(shape)
     }
 }
 
@@ -529,13 +811,28 @@ struct JingCapsuleButton: View {
             .foregroundStyle(foregroundColor)
             .padding(.horizontal, scale.horizontalPadding)
             .frame(height: scale.height)
-            .background(
-                backgroundFill
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(borderColor, lineWidth: 1)
-                    )
-            )
+            .background {
+                let borderLineWidth: CGFloat = prominent ? 0.5 : (isProtected ? 0.75 : 0.5)
+                if prominent {
+                    backgroundFill
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(borderColor, lineWidth: borderLineWidth)
+                        )
+                        .shadow(
+                            color: JingTheme.prominentShadow(scheme, hovered: activeHover),
+                            radius: 6,
+                            x: 0,
+                            y: 2
+                        )
+                } else {
+                    backgroundFill
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(borderColor, lineWidth: borderLineWidth)
+                        )
+                }
+            }
             .offset(y: activeHover && !reduceMotion ? -0.5 : 0)
             .contentShape(Capsule())
         }
@@ -551,7 +848,7 @@ struct JingCapsuleButton: View {
 
     private var foregroundColor: Color {
         if prominent {
-            return JingTheme.accentStrong(scheme)
+            return JingTheme.prominentForeground(scheme)
         }
         if isProtected {
             return JingTheme.jadeText(scheme)
@@ -569,18 +866,18 @@ struct JingCapsuleButton: View {
                 .fill(activeHover ? JingTheme.jadeHoverFill(scheme) : JingTheme.jadeBg(scheme))
         } else {
             Capsule()
-                .fill(activeHover ? JingTheme.pillHoverFill(scheme) : JingTheme.pillFill(scheme))
+                .fill(JingTheme.capsuleDefaultFill(scheme, hovered: activeHover))
         }
     }
 
     private var borderColor: Color {
         if prominent {
-            return JingTheme.prominentBorder(scheme, hovered: activeHover)
+            return JingTheme.prominentBorder(scheme)
         }
         if isProtected {
             return JingTheme.jadeBorder(scheme)
         }
-        return JingTheme.pillBorder(scheme)
+        return JingTheme.capsuleDefaultBorder(scheme, hovered: activeHover)
     }
 }
 

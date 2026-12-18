@@ -10,9 +10,11 @@
 		3B30B7365D698117BB2622B2 /* JingModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9F3C2F1DB322ADEF2EF8E18 /* JingModel.swift */; };
 		3E763BF4E4AAA49488518C8A /* JingChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3334EE2E77032F07FA88C87F /* JingChrome.swift */; };
 		411B7EB0FC9C30B111F598C4 /* Engine in Resources */ = {isa = PBXBuildFile; fileRef = BC4416CDE6AF420DA231AFCA /* Engine */; };
+		447E3BA6DE599B6F068DD32C /* JingUpdater.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24ACF0CF879B5B92E4A86E77 /* JingUpdater.swift */; };
 		9CB5F12696BD9337FF80B80D /* JingApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 722BE2F4E8BEFD78B7C10E6E /* JingApp.swift */; };
 		9F89F0858BC64B79FE054FB2 /* Workspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = 401A79E31FC3B8EB1D4E19CA /* Workspace.swift */; };
 		B0C1062EDBDE9E3A7DF9C0FB /* Vendor in Resources */ = {isa = PBXBuildFile; fileRef = C01ADC8710E26E297086FE8C /* Vendor */; };
+		D2D1BE538ADE71766AC6A488 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 736386B2E074D04074ED2EAF /* SettingsView.swift */; };
 		D89E95A72B6CEBC2F4DFCB06 /* PermissionCompanion.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96EBB1F1AA161625A842EEA5 /* PermissionCompanion.swift */; };
 		E235BA66B43074558E40438D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F54C695CBCB0838B940E9323 /* Assets.xcassets */; };
 		F057583D5C40D34F8B271724 /* ReviewViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 750B8EBE5B194E3A6A37159F /* ReviewViews.swift */; };
@@ -21,10 +23,12 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		24ACF0CF879B5B92E4A86E77 /* JingUpdater.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JingUpdater.swift; sourceTree = "<group>"; };
 		3334EE2E77032F07FA88C87F /* JingChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JingChrome.swift; sourceTree = "<group>"; };
 		401A79E31FC3B8EB1D4E19CA /* Workspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Workspace.swift; sourceTree = "<group>"; };
 		6728BC7A4D8FD0E22EBC5A3E /* Jing.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Jing.entitlements; sourceTree = "<group>"; };
 		722BE2F4E8BEFD78B7C10E6E /* JingApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JingApp.swift; sourceTree = "<group>"; };
+		736386B2E074D04074ED2EAF /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		750B8EBE5B194E3A6A37159F /* ReviewViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewViews.swift; sourceTree = "<group>"; };
 		96EBB1F1AA161625A842EEA5 /* PermissionCompanion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PermissionCompanion.swift; sourceTree = "<group>"; };
 		BC4416CDE6AF420DA231AFCA /* Engine */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Engine; sourceTree = SOURCE_ROOT; };
@@ -65,8 +69,10 @@
 				E50D74AFBE3DD9E71721B013 /* JingArtworks.swift */,
 				3334EE2E77032F07FA88C87F /* JingChrome.swift */,
 				F9F3C2F1DB322ADEF2EF8E18 /* JingModel.swift */,
+				24ACF0CF879B5B92E4A86E77 /* JingUpdater.swift */,
 				96EBB1F1AA161625A842EEA5 /* PermissionCompanion.swift */,
 				750B8EBE5B194E3A6A37159F /* ReviewViews.swift */,
+				736386B2E074D04074ED2EAF /* SettingsView.swift */,
 				401A79E31FC3B8EB1D4E19CA /* Workspace.swift */,
 			);
 			path = Jing;
@@ -169,8 +175,10 @@
 				FDEE37956964F0C681E8124B /* JingArtworks.swift in Sources */,
 				3E763BF4E4AAA49488518C8A /* JingChrome.swift in Sources */,
 				3B30B7365D698117BB2622B2 /* JingModel.swift in Sources */,
+				447E3BA6DE599B6F068DD32C /* JingUpdater.swift in Sources */,
 				D89E95A72B6CEBC2F4DFCB06 /* PermissionCompanion.swift in Sources */,
 				F057583D5C40D34F8B271724 /* ReviewViews.swift in Sources */,
+				D2D1BE538ADE71766AC6A488 /* SettingsView.swift in Sources */,
 				9F89F0858BC64B79FE054FB2 /* Workspace.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

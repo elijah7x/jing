@@ -1,8 +1,22 @@
 import AppKit
 import SwiftUI
 
+final class JingAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool {
+        true
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        MainActor.assumeIsolated {
+            JingRelaunchState.markTerminating()
+        }
+    }
+}
+
 @main
 struct JingApp: App {
+    @NSApplicationDelegateAdaptor(JingAppDelegate.self) private var appDelegate
+
     var body: some Scene {
         Window("Jing", id: "jing") {
             Workspace()
@@ -17,9 +31,9 @@ struct JingApp: App {
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentMinSize)
         .commands {
-            CommandGroup(after: .appSettings) {
-                Button("系统权限…") {
-                    PermissionCompanionController.shared.presentModal()
+            CommandGroup(replacing: .appSettings) {
+                Button("设置…") {
+                    NotificationCenter.default.post(name: .jingOpenSettings, object: nil)
                 }
                 .keyboardShortcut(",", modifiers: .command)
             }

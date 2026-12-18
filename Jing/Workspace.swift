@@ -8,7 +8,11 @@ struct Workspace: View {
     @Environment(\.colorScheme) private var scheme
 
     @State private var model = JingModel()
+    private var preferences: JingPreferences { JingPreferences.shared }
     private var permissions: PermissionCompanionController { PermissionCompanionController.shared }
+    private var titlebar: JingTitlebarMetrics { JingTitlebarMetrics.shared }
+    @State private var showingSettings = false
+    @State private var didCheckRelaunchRestore = false
 
     @State private var cleanSearch = ""
     @State private var cleanFilter: CleanRowFilter = .all
@@ -81,12 +85,18 @@ struct Workspace: View {
         let showingOverlay = showingConfirm || !model.results.isEmpty
 
         ZStack {
-            JingWindowBackdropView()
+            JingWindowBackdropView(opacity: preferences.backdropOpacity)
                 .ignoresSafeArea()
 
             ZStack {
-                mainContentLayer(model: model)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if showingSettings {
+                    JingSettingsView(preferences: preferences, permissions: permissions)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .transition(reduceMotion ? .identity : .opacity)
+                } else {
+                    mainContentLayer(model: model)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             }
             .overlay(alignment: .top) {
                 WindowDragHandleView()
@@ -94,32 +104,53 @@ struct Workspace: View {
                     .frame(maxWidth: .infinity)
             }
             .overlay(alignment: .topLeading) {
-                CalligraphicJingSignatureView(page: model.page, compact: isDetailStage)
-                    .padding(.top, isDetailStage ? 11 : 42)
-                    .padding(.leading, isDetailStage ? 82 : 24)
-                    .allowsHitTesting(false)
+                if showingSettings {
+                    WhisperBackButton {
+                        setSettingsPresented(false)
+                    }
+                    .padding(.top, max(titlebar.rowCenterY - WhisperBackButton.height / 2, 0))
+                    .padding(.leading, titlebar.zoomMaxX + 14)
+                    .ignoresSafeArea(.container, edges: .top)
+                } else if !isDetailStage {
+                    CalligraphicJingSignatureView(page: model.page)
+                        .padding(.top, 42)
+                        .padding(.leading, 24)
+                        .allowsHitTesting(false)
+                }
             }
             .overlay(alignment: .topTrailing) {
-                if !allPermissionsGranted {
-                    WhisperPermissionButton(grantedCount: grantedPermissionCount) {
-                        model.openPermissions()
+                if !showingSettings {
+                    HStack(spacing: 4) {
+                        if !allPermissionsGranted {
+                            WhisperPermissionButton(grantedCount: grantedPermissionCount) {
+                                model.openPermissions()
+                            }
+                        }
+
+                        WhisperSettingsButton(isActive: false) {
+                            setSettingsPresented(true)
+                        }
                     }
-                    .padding(.top, 13)
-                    .padding(.trailing, 18)
+                    // Mirror the close button: same row centre, same inset from the trailing edge.
+                    .padding(.top, max(titlebar.rowCenterY - WhisperSettingsButton.size / 2, 0))
+                    .padding(.trailing, max(titlebar.closeCenterX - WhisperSettingsButton.size / 2, 4))
+                    .ignoresSafeArea(.container, edges: .top)
                 }
             }
             .overlay(alignment: isDetailStage ? .bottomLeading : .bottom) {
-                FloatingZenDock(
-                    activePage: model.page,
-                    hasTrashedAlert: !model.trashApps.isEmpty,
-                    navigationDisabled: model.busy,
-                    onSelectPage: { target in
-                        switchPage(to: target)
-                    }
-                )
-                .padding(.leading, isDetailStage ? 18 : 0)
-                .padding(.bottom, isDetailStage ? 10 : 18)
-                .zIndex(15)
+                if !showingSettings {
+                    FloatingZenDock(
+                        activePage: model.page,
+                        hasTrashedAlert: !model.trashApps.isEmpty,
+                        navigationDisabled: model.busy,
+                        onSelectPage: { target in
+                            switchPage(to: target)
+                        }
+                    )
+                    .padding(.leading, isDetailStage ? 18 : 0)
+                    .padding(.bottom, isDetailStage ? 10 : 18)
+                    .zIndex(15)
+                }
             }
             .overlay(alignment: .top) {
                 if let rawMessage = model.message,
@@ -214,12 +245,47 @@ struct Workspace: View {
             keyboardCommandBridge
         }
         .onAppear {
+            if !didCheckRelaunchRestore {
+                didCheckRelaunchRestore = true
+                if let snapshot = JingRelaunchState.launchSnapshot {
+                    var tx = Transaction()
+                    tx.disablesAnimations = true
+                    withTransaction(tx) {
+                        showingSettings = snapshot.showingSettings
+                        model.page = (snapshot.pageRaw == "uninstall") ? .uninstall : .clean
+                    }
+                    permissions.restoreAfterRelaunchIfNeeded(snapshot: snapshot)
+                }
+                if case .failed = JingUpdater.shared.phase {
+                    var tx = Transaction()
+                    tx.disablesAnimations = true
+                    withTransaction(tx) {
+                        showingSettings = true
+                    }
+                }
+                JingRelaunchState.recordWorkspace(showingSettings: showingSettings, page: model.page)
+            }
             permissions.refreshStatuses()
             model.syncAutomaticTrashMonitoring(fullDiskAccessGranted: permissions.fullDiskAccessGranted)
+            syncAutomaticUpdates()
+        }
+        .onChange(of: preferences.autoUpdateEnabled) { _, _ in
+            syncAutomaticUpdates()
+        }
+        .onChange(of: showingSettings) { _, _ in
+            JingRelaunchState.recordWorkspace(showingSettings: showingSettings, page: model.page)
+        }
+        .onChange(of: model.page) { _, _ in
+            JingRelaunchState.recordWorkspace(showingSettings: showingSettings, page: model.page)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             permissions.refreshStatuses()
             model.syncAutomaticTrashMonitoring(fullDiskAccessGranted: permissions.fullDiskAccessGranted)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .jingOpenSettings)) { _ in
+            if confirmIntent == nil && model.results.isEmpty {
+                setSettingsPresented(true)
+            }
         }
         .onChange(of: permissions.fullDiskAccessGranted) { _, granted in
             model.syncAutomaticTrashMonitoring(fullDiskAccessGranted: granted)
@@ -317,6 +383,20 @@ struct Workspace: View {
 
     // MARK: - Actions & Keyboard Bridge
 
+    private func syncAutomaticUpdates() {
+        let model = model
+        JingUpdater.shared.setAutomaticUpdates(enabled: preferences.autoUpdateEnabled) {
+            !model.busy && model.results.isEmpty && !NSApp.isActive
+        }
+    }
+
+    private func setSettingsPresented(_ open: Bool) {
+        guard showingSettings != open else { return }
+        runAnimated(.easeOut(duration: 0.18), reduceMotion: reduceMotion) {
+            showingSettings = open
+        }
+    }
+
     private func switchPage(to target: JingPage) {
         guard model.page != target, !model.busy else { return }
         runAnimated(.easeOut(duration: 0.20), reduceMotion: reduceMotion) {
@@ -329,14 +409,24 @@ struct Workspace: View {
         Group {
             Button("") {
                 if model.results.isEmpty && confirmIntent == nil {
-                    switchPage(to: .clean)
+                    if showingSettings {
+                        setSettingsPresented(false)
+                    }
+                    if model.page != .clean && !model.busy {
+                        switchPage(to: .clean)
+                    }
                 }
             }
             .keyboardShortcut("1", modifiers: .command)
 
             Button("") {
                 if model.results.isEmpty && confirmIntent == nil {
-                    switchPage(to: .uninstall)
+                    if showingSettings {
+                        setSettingsPresented(false)
+                    }
+                    if model.page != .uninstall && !model.busy {
+                        switchPage(to: .uninstall)
+                    }
                 }
             }
             .keyboardShortcut("2", modifiers: .command)
@@ -349,6 +439,11 @@ struct Workspace: View {
             } else if !model.results.isEmpty && !model.busy {
                 Button("") {
                     model.results = []
+                }
+                .keyboardShortcut(.cancelAction)
+            } else if showingSettings {
+                Button("") {
+                    setSettingsPresented(false)
                 }
                 .keyboardShortcut(.cancelAction)
             } else if model.busy && !model.writing {

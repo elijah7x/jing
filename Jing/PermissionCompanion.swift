@@ -63,6 +63,24 @@ enum JingPermissionKind: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+// MARK: - Darwin TCC Notification Registration
+
+private func registerDarwinTCCObserver(_ observer: UnsafeRawPointer) {
+    guard let center = CFNotificationCenterGetDarwinNotifyCenter() else { return }
+    CFNotificationCenterAddObserver(
+        center,
+        observer,
+        { _, _, _, _, _ in
+            Task { @MainActor in
+                PermissionCompanionController.shared.refreshStatuses()
+            }
+        },
+        "com.apple.tcc.access.changed" as CFString,
+        nil,
+        .deliverImmediately
+    )
+}
+
 // MARK: - Companion State & Controller
 
 @MainActor
@@ -129,10 +147,11 @@ final class PermissionCompanionController {
     @ObservationIgnored private var pollTimer: Timer?
     @ObservationIgnored private var autoDismissTask: Task<Void, Never>?
     @ObservationIgnored private var postDropRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var relaunchFocusTask: Task<Void, Never>?
 
     @ObservationIgnored private var lastKnownSysFrame: NSRect?
     @ObservationIgnored private var lastTrackingTimestamp: CFTimeInterval = 0
-    @ObservationIgnored private var manualOverrideOffset: CGSize?
+    @ObservationIgnored private var manualOverrideOffset: CGPoint?
     @ObservationIgnored private var isDraggingPanel: Bool = false
     @ObservationIgnored private var isGliding: Bool = false
     @ObservationIgnored private var pendingInitialDockGlide: Bool = false
@@ -142,6 +161,29 @@ final class PermissionCompanionController {
     private init() {
         hasDraggedOnce = defaults.bool(forKey: Self.hasDraggedOnceKey)
         refreshStatuses()
+        registerDarwinTCCObserver(Unmanaged.passUnretained(self).toOpaque())
+    }
+
+    private var modeRawValue: String {
+        switch mode {
+        case .closed: "closed"
+        case .modal: "modal"
+        case .docked: "docked"
+        }
+    }
+
+    private func persistCompanionState() {
+        JingRelaunchState.recordCompanion(
+            isPresented: isPresented,
+            modeRaw: modeRawValue,
+            activeKindRaw: activeKind.rawValue,
+            manualOffset: manualOverrideOffset
+        )
+    }
+
+    private func startTrackingAndPolling() {
+        startStatusPollTimer()
+        startTrackingTimer()
     }
 
     // MARK: Public API
@@ -173,6 +215,7 @@ final class PermissionCompanionController {
             bannerExpanded = false
             manualReplayRequested = false
             stopGhostTutorial()
+            persistCompanionState()
         } else if previouslyActiveGranted && !nowActiveGranted && mode == .docked {
             bannerExpanded = true
             updateGhostTutorialState()
@@ -187,6 +230,8 @@ final class PermissionCompanionController {
 
     func presentModal() {
         cancelAutoDismiss()
+        relaunchFocusTask?.cancel()
+        relaunchFocusTask = nil
         stopTrackingTimer()
         stopGhostTutorial()
         hideSpotlightScrim()
@@ -213,6 +258,7 @@ final class PermissionCompanionController {
 
         isPresented = true
         startStatusPollTimer()
+        persistCompanionState()
     }
 
     func requestPermission(_ kind: JingPermissionKind) {
@@ -251,6 +297,8 @@ final class PermissionCompanionController {
 
     func openCompanion(for kind: JingPermissionKind) {
         cancelAutoDismiss()
+        relaunchFocusTask?.cancel()
+        relaunchFocusTask = nil
         stopGhostTutorial()
         hideSpotlightScrim()
 
@@ -279,6 +327,7 @@ final class PermissionCompanionController {
         panel.orderFrontRegardless()
         panel.resignKey()
         isPresented = true
+        persistCompanionState()
 
         // Yield Jing focus and open System Settings directly as the key/active application
         NSWorkspace.shared.open(kind.systemSettingsURL)
@@ -307,10 +356,89 @@ final class PermissionCompanionController {
         startTrackingTimer()
     }
 
+    func restoreAfterRelaunchIfNeeded(snapshot: JingRelaunchSnapshot) {
+        refreshStatuses()
+        guard snapshot.companionPresented,
+              snapshot.companionModeRaw == "docked",
+              !allGranted
+        else {
+            return
+        }
+
+        guard let sysApp = NSRunningApplication.runningApplications(
+            withBundleIdentifier: "com.apple.systempreferences"
+        ).first, !sysApp.isTerminated else {
+            return
+        }
+
+        let target: JingPermissionKind
+        if let saved = JingPermissionKind(rawValue: snapshot.companionKindRaw), !isGranted(saved) {
+            target = saved
+        } else if let firstUngranted = JingPermissionKind.allCases.first(where: { !isGranted($0) }) {
+            target = firstUngranted
+        } else {
+            return
+        }
+
+        cancelAutoDismiss()
+        relaunchFocusTask?.cancel()
+        relaunchFocusTask = nil
+        stopGhostTutorial()
+        hideSpotlightScrim()
+
+        if let ox = snapshot.manualOverrideX, let oy = snapshot.manualOverrideY {
+            manualOverrideOffset = CGPoint(x: ox, y: oy)
+        } else {
+            manualOverrideOffset = nil
+        }
+
+        activeKind = target
+        manualReplayRequested = false
+        isGliding = false
+        pendingInitialDockGlide = false
+        mode = .docked
+        bannerExpanded = target.supportsIconDragDrop && !isGranted(target)
+        isPresented = true
+
+        let panel = ensurePanel()
+        if let sysFrame = Self.findSystemSettingsWindowFrame() {
+            lastKnownSysFrame = sysFrame
+            let alignment = computeDockedTargetFrame(for: sysFrame, panelSize: panel.frame.size)
+            dockSide = alignment.side
+            panel.setFrame(alignment.frame, display: true)
+        } else {
+            lastKnownSysFrame = nil
+            let visible = preferredPresentationVisibleFrame()
+            let size = panel.frame.size
+            let fallbackOrigin = NSPoint(
+                x: round(visible.maxX - size.width - Self.screenMargin - 24),
+                y: round(visible.midY - size.height * 0.5 + 16)
+            )
+            panel.setFrameOrigin(clampOrigin(fallbackOrigin, size: size, within: visible))
+        }
+
+        panel.orderFrontRegardless()
+        panel.resignKey()
+
+        startTrackingAndPolling()
+        updateGhostTutorialState()
+        persistCompanionState()
+
+        sysApp.activate()
+        relaunchFocusTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 60_000_000)
+            guard !Task.isCancelled, let self, self.isPresented, self.mode == .docked else { return }
+            self.panel?.resignKey()
+            self.activateSystemSettings()
+        }
+    }
+
     func dismiss() {
         cancelAutoDismiss()
         postDropRefreshTask?.cancel()
         postDropRefreshTask = nil
+        relaunchFocusTask?.cancel()
+        relaunchFocusTask = nil
 
         stopTrackingTimer()
         stopStatusPollTimer()
@@ -330,6 +458,7 @@ final class PermissionCompanionController {
         glideGeneration &+= 1
 
         panel?.orderOut(nil)
+        persistCompanionState()
     }
 
     // MARK: Companion Interactions
@@ -393,9 +522,9 @@ final class PermissionCompanionController {
             return
         }
         lastKnownSysFrame = sysFrame
-        manualOverrideOffset = CGSize(
-            width: panelFrame.minX - sysFrame.minX,
-            height: panelFrame.maxY - sysFrame.maxY
+        manualOverrideOffset = CGPoint(
+            x: panelFrame.minX - sysFrame.minX,
+            y: panelFrame.maxY - sysFrame.maxY
         )
         let nextSide: DockSide = panelFrame.midX < sysFrame.midX ? .left : .right
         if dockSide != nextSide {
@@ -406,6 +535,7 @@ final class PermissionCompanionController {
     func handleHeaderDragEnded() {
         isDraggingPanel = false
         updateGhostTutorialState()
+        persistCompanionState()
     }
 
     // MARK: Real Icon Drag-and-Drop Callbacks (NSDraggingSource)
@@ -655,8 +785,8 @@ final class PermissionCompanionController {
             ?? preferredPresentationVisibleFrame()
 
         if let manualOffset = manualOverrideOffset {
-            let rawX = sysFrame.minX + manualOffset.width
-            let rawTopY = sysFrame.maxY + manualOffset.height
+            let rawX = sysFrame.minX + manualOffset.x
+            let rawTopY = sysFrame.maxY + manualOffset.y
             let clampedX = clamp(
                 rawX,
                 min: visible.minX + Self.screenMargin,
@@ -1347,7 +1477,7 @@ private struct PermissionCompanionCardView: View {
                 JingCapsuleButton(
                     "授权",
                     scale: .small,
-                    prominent: true
+                    prominent: isActiveTarget
                 ) {
                     controller.requestPermission(kind)
                 }
@@ -2098,11 +2228,11 @@ private final class SpotlightScrimView: NSView {
 
         // Subtle highlight wash inside spotlight when dragged icon hovers over target
         if hoveringTarget {
-            NSColor(srgbRed: 10.0 / 255.0, green: 132.0 / 255.0, blue: 255.0 / 255.0, alpha: 0.08).setFill()
+            NSColor(srgbRed: 0.24, green: 0.50, blue: 0.78, alpha: 0.08).setFill()
             holePath.fill()
         }
 
-        // Crisp 2pt #0A84FF focus border around System Settings' privacy table cutout
+        // Crisp 2pt porcelain-slate focus border around System Settings' privacy table cutout
         let borderRect = cutoutRect.insetBy(dx: 1, dy: 1)
         let borderPath = NSBezierPath(
             roundedRect: borderRect,
@@ -2111,10 +2241,10 @@ private final class SpotlightScrimView: NSView {
         )
         borderPath.lineWidth = 2.0
         NSColor(
-            srgbRed: 10.0 / 255.0,
-            green: 132.0 / 255.0,
-            blue: 255.0 / 255.0,
-            alpha: hoveringTarget ? 1.0 : 0.92
+            srgbRed: 0.24,
+            green: 0.50,
+            blue: 0.78,
+            alpha: 0.82
         ).setStroke()
         borderPath.stroke()
     }
