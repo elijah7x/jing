@@ -433,39 +433,15 @@ struct HushwoodStudioPage: View {
         PeerTool(
             id: "tivano",
             name: "Tivano",
-            detail: "原生 macOS 多 Agent 协同工作台，让 Agent 去忙，判断留给你",
+            detail: "macOS 纯原生 ADE，让创造更舒心、更惬意",
             url: URL(string: "https://hushwood.io/tivano/")!,
             monochromeAsset: "FamilyTotemTivano",
             colorAsset: "FamilyTotemTivanoColor"
         ),
         PeerTool(
-            id: "token-taken",
-            name: "Token Taken",
-            detail: "风格化的 Token 看板，看清消耗去向，回顾并分享每次投入",
-            url: URL(string: "https://hushwood.io/token-taken/")!,
-            monochromeAsset: "FamilyTotemTokenTaken",
-            colorAsset: "FamilyTotemTokenTakenColor"
-        ),
-        PeerTool(
-            id: "turna",
-            name: "Turna",
-            detail: "常驻菜单栏，只专注核心 AI 服务商的轻巧切号助手",
-            url: URL(string: "https://hushwood.io/turna/")!,
-            monochromeAsset: "FamilyTotemTurna",
-            colorAsset: "FamilyTotemTurnaColor"
-        ),
-        PeerTool(
-            id: "markode",
-            name: "Markode",
-            detail: "随时暂存修改灵感，一键顺畅传递给你的编码 Agent",
-            url: URL(string: "https://hushwood.io/markode/")!,
-            monochromeAsset: "FamilyTotemMarkode",
-            colorAsset: "FamilyTotemMarkodeColor"
-        ),
-        PeerTool(
             id: "beread",
             name: "BeRead",
-            detail: "AI 时代的专注阅读器，静心读与思，就文与 AI 直接改稿",
+            detail: "AI 时代的阅读器，智能体创作，你专注阅读",
             url: URL(string: "https://hushwood.io/beread/")!,
             monochromeAsset: "FamilyTotemBeRead",
             colorAsset: "FamilyTotemBeReadColor"
@@ -473,10 +449,18 @@ struct HushwoodStudioPage: View {
         PeerTool(
             id: "haustyle",
             name: "Haustyle",
-            detail: "沉淀与管理你的审美资产，让 AI 与你带着同样品味共创",
+            detail: "沉淀与管理你的审美资产，让智能体懂你的设计理念",
             url: URL(string: "https://hushwood.io/haustyle/")!,
             monochromeAsset: "FamilyTotemHaustyle",
             colorAsset: "FamilyTotemHaustyleColor"
+        ),
+        PeerTool(
+            id: "token-taken",
+            name: "Token Taken",
+            detail: "风格化的 Token 看板，回顾和分享你的投入",
+            url: URL(string: "https://hushwood.io/token-taken/")!,
+            monochromeAsset: "FamilyTotemTokenTaken",
+            colorAsset: "FamilyTotemTokenTakenColor"
         ),
         PeerTool(
             id: "jing",
@@ -485,6 +469,22 @@ struct HushwoodStudioPage: View {
             url: URL(string: "https://hushwood.io/jing/")!,
             monochromeAsset: "FamilyTotemJing",
             colorAsset: "FamilyTotemJingColor"
+        ),
+        PeerTool(
+            id: "markode",
+            name: "Markode",
+            detail: "随时截取灵感暂存，稍后传递给你的 ADE",
+            url: URL(string: "https://hushwood.io/markode/")!,
+            monochromeAsset: "FamilyTotemMarkode",
+            colorAsset: "FamilyTotemMarkodeColor"
+        ),
+        PeerTool(
+            id: "turna",
+            name: "Turna",
+            detail: "常驻菜单栏，多模型服务商轻巧切号",
+            url: URL(string: "https://hushwood.io/turna/")!,
+            monochromeAsset: "FamilyTotemTurna",
+            colorAsset: "FamilyTotemTurnaColor"
         ),
     ]
 

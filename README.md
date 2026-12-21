@@ -1,6 +1,6 @@
 # Jing
 
-专注清理与卸载的开源 macOS 工具。图形端用 SwiftUI 和 AppKit，命令行入口为 `bin/jing`。两者通过 JingCore 和内置的 Mole 脚本扫描文件。
+优雅、略带禅意的 macOS 清理与卸载工具。图形端用 SwiftUI 和 AppKit，命令行入口为 `bin/jing`。两者通过 JingCore 和内置的 Mole 脚本扫描文件。
 
 需要 macOS 14+ 和支持 Swift 6 的开发工具。首次查询计划会本地编译 Swift 命令行程序。仓库已包含 [Mole CLI 的源代码子集](Vendor/README.md)，无需另装 mo。
 
