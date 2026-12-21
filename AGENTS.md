@@ -45,6 +45,8 @@ Jing 是面向 macOS 14+ 的开源清理与卸载工具（SwiftUI 图形端 + `b
 - **签名与 TCC 护栏**：应用启用非沙盒 + Hardened Runtime（含 Finder Apple Events 废纸篓权限）。
   Release 构建（尤其覆盖安装 `/Applications/Jing.app`）**必须显式使用 Developer ID `5WF7HRPLRX` + Hardened Runtime 签名**；
   严禁仅以 ad-hoc 签名覆盖安装，否则会导致 Full Disk Access 等 TCC 权限失效。
+- **本地公证打包入口**：`scripts/release_notarize.sh`（默认 `NOTARY_PROFILE=Notarize`、`JING_TEAM_ID=5WF7HRPLRX`，产物写到仓库外 `../local-packages/`）；
+  预检用 `scripts/release_notarize.sh --check-only`，正式签名/DMG/公证/装订可按需传 `--install`、`--skip-notarize` 或 `--no-wait`（详见 `--help`）。
 - **常用单测与回归测试**：
   ```sh
   swift test --package-path Packages/JingCore
