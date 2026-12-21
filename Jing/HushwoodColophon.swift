@@ -1186,51 +1186,20 @@ struct ColophonActionCapsuleButton: View {
 
 // MARK: - Credits & Licenses Disclosure Content
 
-/// Borderless, divider-free upstream attribution, open-source credits, and bundled licenses
+/// Borderless, divider-free upstream attribution and bundled licenses
 /// designed to expand directly inside a `ColophonMistDisclosureTray` on Jing's About section.
 @MainActor
 struct JingCreditsDisclosureContent: View {
     @Environment(\.colorScheme) private var scheme
 
-    private static let columns = Array(
-        repeating: GridItem(.flexible(), spacing: 16, alignment: .topLeading),
-        count: 2
-    )
-
-    private static let entries: [(name: String, role: String)] = [
-        ("Mole", "开源 macOS 清理与卸载 CLI 引擎"),
-        ("XcodeGen", "声明式 Xcode 工程生成"),
-        ("Swift & SwiftUI", "原生 macOS 界面与核心调度逻辑"),
-        ("GNU Bash", "受控预览与废纸篓桥接脚本"),
-    ]
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 12) {
             JingUpstreamAttributionRow()
 
-            VStack(alignment: .leading, spacing: 10) {
-                LazyVGrid(columns: Self.columns, alignment: .leading, spacing: 10) {
-                    ForEach(Self.entries, id: \.name) { entry in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(verbatim: entry.name)
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .foregroundStyle(JingTheme.inkPrimary(scheme))
-
-                            Text(entry.role)
-                                .font(JingType.caption)
-                                .foregroundStyle(JingTheme.inkSecondary(scheme))
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .accessibilityElement(children: .combine)
-                    }
-                }
-
-                Text("「Mole」名称与标识为 Mole 项目商标。Jing 为独立开源项目，遵循 GPL-3.0-only 许可协议。")
-                    .font(JingType.caption)
-                    .foregroundStyle(JingTheme.inkSecondary(scheme))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            Text("「Mole」名称与标识为 Mole 项目商标。Jing 为独立开源项目，遵循 GPL-3.0-only 许可协议。")
+                .font(JingType.caption)
+                .foregroundStyle(JingTheme.inkSecondary(scheme))
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.top, 2)
         .frame(maxWidth: .infinity, alignment: .leading)
