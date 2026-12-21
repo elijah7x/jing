@@ -12,6 +12,110 @@ public enum AppTerminator: Sendable {
     private static let pollIntervalNanoseconds: UInt64 = 100_000_000
     private static let sigkillFallbackDelay: TimeInterval = 1.5
 
+    public struct RawRunningProcess: Sendable {
+        public let pid: pid_t
+        public let isTerminated: Bool
+        public let bundlePath: String?
+        public let executablePath: String?
+
+        public init(pid: pid_t, isTerminated: Bool, bundlePath: String?, executablePath: String?) {
+            self.pid = pid
+            self.isTerminated = isTerminated
+            self.bundlePath = bundlePath
+            self.executablePath = executablePath
+        }
+    }
+
+    /// Copy workspace metadata only. Defer path normalization and symlink resolution to build.
+    public static func snapshotRawRunningProcesses() -> [RawRunningProcess] {
+        NSWorkspace.shared.runningApplications.map { app in
+            RawRunningProcess(
+                pid: app.processIdentifier,
+                isTerminated: app.isTerminated,
+                bundlePath: app.bundleURL?.path,
+                executablePath: app.executableURL?.path
+            )
+        }
+    }
+
+    /// For display only. Quit operations always query live processes.
+    public struct RunningAppIndex: Sendable {
+        private let rawBundlePaths: Set<String>
+        private let resolvedBundlePaths: Set<String>
+        private let rawExecutablePaths: [String]
+        private let resolvedExecutablePaths: [String]
+
+        public static let empty = RunningAppIndex(
+            rawBundlePaths: [], resolvedBundlePaths: [], rawExecutablePaths: [], resolvedExecutablePaths: []
+        )
+
+        public static func build(
+            from processes: [RawRunningProcess], excludingPID: pid_t = getpid()
+        ) -> RunningAppIndex {
+            var rawBundles = Set<String>()
+            var resolvedBundles = Set<String>()
+            var rawExecutables = Set<String>()
+            var resolvedExecutables = Set<String>()
+            var standardized: [String: String] = [:]
+            var resolved: [String: String] = [:]
+
+            func paths(for path: String) -> (raw: String, resolved: String) {
+                if let raw = standardized[path], let target = resolved[raw] {
+                    return (raw, target)
+                }
+                let url = URL(filePath: path).standardizedFileURL
+                let raw = url.path
+                let target = resolved[raw] ?? url.resolvingSymlinksInPath().path
+                standardized[path] = raw
+                resolved[raw] = target
+                return (raw, target)
+            }
+
+            for process in processes {
+                guard process.pid > 0, process.pid != excludingPID, !process.isTerminated else { continue }
+                if let path = process.bundlePath {
+                    let bundle = paths(for: path)
+                    rawBundles.insert(bundle.raw)
+                    resolvedBundles.insert(bundle.resolved)
+                }
+                if let path = process.executablePath {
+                    let executable = paths(for: path)
+                    rawExecutables.insert(executable.raw)
+                    resolvedExecutables.insert(executable.resolved)
+                }
+            }
+            return RunningAppIndex(
+                rawBundlePaths: rawBundles,
+                resolvedBundlePaths: resolvedBundles,
+                rawExecutablePaths: Array(rawExecutables),
+                resolvedExecutablePaths: Array(resolvedExecutables)
+            )
+        }
+
+        public static func capture() -> RunningAppIndex {
+            build(from: snapshotRawRunningProcesses())
+        }
+
+        public func isRunning(appPath: String, resolvedAppPath: String? = nil) -> Bool {
+            let url = URL(filePath: appPath).standardizedFileURL
+            let raw = url.path
+            let rawPrefix = raw + "/"
+            if rawBundlePaths.contains(raw) || rawExecutablePaths.contains(where: { $0.hasPrefix(rawPrefix) }) {
+                return true
+            }
+            let resolved = resolvedAppPath ?? url.resolvingSymlinksInPath().path
+            let resolvedPrefix = resolved + "/"
+            return resolvedBundlePaths.contains(resolved)
+                || resolvedExecutablePaths.contains(where: { $0.hasPrefix(resolvedPrefix) })
+        }
+
+        /// Compute off the main thread so rows only need a set lookup.
+        public func runningAppPaths(among appPaths: [String]) -> Set<String> {
+            guard !rawBundlePaths.isEmpty || !rawExecutablePaths.isEmpty else { return [] }
+            return Set(appPaths).filter { isRunning(appPath: $0) }
+        }
+    }
+
     static func matchesAppBundle(
         candidateBundlePath: String?,
         candidateExecutablePath: String?,

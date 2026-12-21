@@ -1197,11 +1197,12 @@ enum AppIconCache {
         return store
     }()
 
+    static func cachedIcon(for path: String) -> NSImage? {
+        cache.object(forKey: path as NSString)
+    }
+
     static func icon(for path: String) -> NSImage {
-        let key = path as NSString
-        if let existing = cache.object(forKey: key) {
-            return existing
-        }
+        if let existing = cachedIcon(for: path) { return existing }
         let icon: NSImage
         if pathStillExists(path) {
             icon = NSWorkspace.shared.icon(forFile: path)
@@ -1209,8 +1210,71 @@ enum AppIconCache {
             icon = NSWorkspace.shared.icon(for: .applicationBundle)
         }
         icon.size = NSSize(width: 64, height: 64)
-        cache.setObject(icon, forKey: key)
+        cache.setObject(icon, forKey: path as NSString)
         return icon
+    }
+
+    // The worker hands ownership to the main actor and never touches the image again.
+    private struct LoadedIcon: @unchecked Sendable {
+        let image: NSImage
+    }
+
+    static func load(for path: String) async -> NSImage {
+        if let icon = cachedIcon(for: path) { return icon }
+        let loaded: LoadedIcon = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let icon = access(path, F_OK) == 0
+                    ? NSWorkspace.shared.icon(forFile: path)
+                    : NSWorkspace.shared.icon(for: .applicationBundle)
+                continuation.resume(returning: LoadedIcon(image: icon))
+            }
+        }
+        if let icon = cachedIcon(for: path) { return icon }
+        loaded.image.size = NSSize(width: 64, height: 64)
+        cache.setObject(loaded.image, forKey: path as NSString)
+        return loaded.image
+    }
+}
+
+private struct AsyncAppIconContent<Content: View>: View {
+    let path: String
+    @ViewBuilder let content: (NSImage?) -> Content
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var loaded: (path: String, image: NSImage)?
+
+    var body: some View {
+        let image = loaded?.path == path ? loaded?.image : AppIconCache.cachedIcon(for: path)
+        content(image)
+            .task(id: path) {
+                guard image == nil else { return }
+                let icon = await AppIconCache.load(for: path)
+                guard !Task.isCancelled else { return }
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                    loaded = (path, icon)
+                }
+            }
+    }
+}
+
+private struct AsyncAppIconView: View {
+    let path: String
+    let size: CGFloat
+    let cornerRadius: CGFloat
+    let dimmed: Bool
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        AsyncAppIconContent(path: path) { image in
+            if let image {
+                Image(nsImage: image).resizable().scaledToFit().transition(.opacity)
+            } else {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(JingPalette.inkSecondary(scheme).opacity(0.09))
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .opacity(dimmed ? 0.72 : 1)
     }
 }
 
@@ -2490,7 +2554,7 @@ struct UninstallWorkspaceView: View {
     @State private var anatomyHeaderHovered = false
     @State private var pendingAppDrop: PendingAppDrop?
 
-    private var filteredInstalledApps: [JingAppInfo] {
+    private var sortedInstalledApps: [JingAppInfo] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         let list = model.apps.filter { app in
             guard !q.isEmpty else { return true }
@@ -2498,17 +2562,15 @@ struct UninstallWorkspaceView: View {
                 || app.bundleID.localizedCaseInsensitiveContains(q)
                 || app.path.localizedCaseInsensitiveContains(q)
         }
-        return list.sorted { lhs, rhs in
-            switch sortField {
-            case .name:
-                return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
-            case .size:
-                let lb = totalBytes(for: lhs)
-                let rb = totalBytes(for: rhs)
-                if lb != rb { return lb > rb }
-                return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
-            }
+        if sortField == .name {
+            return list.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         }
+        return list.map { (app: $0, bytes: totalBytes(for: $0)) }
+            .sorted { lhs, rhs in
+                if lhs.bytes != rhs.bytes { return lhs.bytes > rhs.bytes }
+                return lhs.app.name.localizedStandardCompare(rhs.app.name) == .orderedAscending
+            }
+            .map(\.app)
     }
 
     private var filteredTrashApps: [JingAppInfo] {
@@ -2521,41 +2583,39 @@ struct UninstallWorkspaceView: View {
         }
     }
 
-    private var activeApp: JingAppInfo? {
+    private func resolveActiveApp(trash: [JingAppInfo], installed: [JingAppInfo]) -> JingAppInfo? {
         if let path = selectedAppPath {
             if let trashed = model.trashApps.first(where: { $0.path == path }) { return trashed }
             if let installed = model.apps.first(where: { $0.path == path }) { return installed }
         }
-        return filteredTrashApps.first ?? filteredInstalledApps.first ?? model.trashApps.first ?? model.apps.first
+        return trash.first ?? installed.first ?? model.trashApps.first ?? model.apps.first
     }
 
-    private var activeAppIsTrashed: Bool {
-        guard let app = activeApp else { return false }
-        return model.trashApps.contains(where: { $0.path == app.path })
+    private enum Stage { case sanctuary, loading, detail }
+
+    private var stage: Stage {
+        guard showingDetail else { return .sanctuary }
+        if !model.apps.isEmpty || !model.trashApps.isEmpty { return .detail }
+        return model.appListLoading ? .loading : .sanctuary
     }
 
     var body: some View {
-        Group {
-            if !showingDetail || (model.apps.isEmpty && model.trashApps.isEmpty) {
-                sanctuaryView
-            } else {
-                splitMasterDetailView
+        ZStack {
+            switch stage {
+            case .loading: loadingStage.transition(.opacity)
+            case .sanctuary: sanctuaryView.transition(.opacity)
+            case .detail: splitMasterDetailView.transition(.opacity)
             }
         }
-        .onAppear {
-            if showingDetail { ensureActiveAppInspectedIfNeeded() }
-        }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: stage)
         .onChange(of: model.appListGeneration) { resolvePendingDrop() }
         .onChange(of: model.appListLoading) { resolvePendingDrop() }
         .onChange(of: model.appListRefreshing) { resolvePendingDrop() }
-        .onChange(of: activeApp?.path) {
-            if showingDetail && pendingAppDrop == nil { ensureActiveAppInspectedIfNeeded() }
-        }
-        .onChange(of: showingDetail) { _, isShowing in
-            if isShowing && pendingAppDrop == nil { ensureActiveAppInspectedIfNeeded() }
-        }
         .onChange(of: model.writing) { _, writing in
             if writing { pendingAppDrop = nil }
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didLaunchApplicationNotification)) { _ in
+            model.refreshRunningApps()
         }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didTerminateApplicationNotification)) { _ in
             model.refreshRunningState()
@@ -2572,6 +2632,30 @@ struct UninstallWorkspaceView: View {
             pendingAppDrop = nil
             model.message = JingBannerMessage("未能匹配拖入的应用（仅支持已安装应用目录或废纸篓中的唯一应用）。")
         }
+    }
+
+    private var loadingStage: some View {
+        VStack(spacing: 16) {
+            Spacer(minLength: 20)
+            SingingBowlUninstallHeroView(hasTrashedAlert: !model.trashApps.isEmpty, isLoading: true)
+            Text("正在读取已安装应用…")
+                .font(JingType.sectionTitle.weight(.regular))
+                .tracking(0.2)
+                .foregroundStyle(JingPalette.inkSecondary(scheme))
+            ZenInkSweepIndicator(width: 196)
+                .padding(.vertical, 2)
+            JingCapsuleButton("取消") {
+                pendingAppDrop = nil
+                showingDetail = false
+                model.cancelAppList()
+            }
+            .keyboardShortcut(.cancelAction)
+            .padding(.top, 4)
+            Spacer(minLength: 24)
+        }
+        .padding(.horizontal, 40)
+        .padding(.bottom, 52)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     // MARK: Empty / Sanctuary Stage
@@ -2596,33 +2680,11 @@ struct UninstallWorkspaceView: View {
             }
             .zIndex(30)
 
-            if showingDetail && model.appListLoading && model.apps.isEmpty {
-                HStack(spacing: 10) {
-                    ZenInkRippleSpinner(size: 15)
-                    Text("正在读取已安装应用…")
-                        .font(JingType.rowTitle)
-                        .foregroundStyle(JingPalette.inkSecondary(scheme))
-                        .lineLimit(1)
-                    if !model.writing {
-                        JingCapsuleButton("取消", scale: .small) {
-                            pendingAppDrop = nil
-                            showingDetail = false
-                            model.cancelAppList()
-                        }
-                    }
-                }
-                .padding(.top, 4)
-            } else {
-                JingCapsuleButton("扫描应用", scale: .large, prominent: true, disabled: model.writing) {
-                    showingDetail = true
-                    if model.apps.isEmpty {
-                        model.loadApps()
-                    } else {
-                        ensureActiveAppInspectedIfNeeded()
-                    }
-                }
-                .padding(.top, 4)
+            JingCapsuleButton("扫描应用", scale: .large, prominent: true, disabled: model.writing) {
+                showingDetail = true
+                if model.apps.isEmpty { model.loadApps() }
             }
+            .padding(.top, 4)
 
             if let firstTrash = model.trashApps.first {
                 Button {
@@ -2676,9 +2738,14 @@ struct UninstallWorkspaceView: View {
     // MARK: Two-Column Master-Detail Split
 
     private var splitMasterDetailView: some View {
-        VStack(spacing: 0) {
+        let trashList = filteredTrashApps
+        let installedList = sortedInstalledApps
+        let active = resolveActiveApp(trash: trashList, installed: installedList)
+        let isTrashed = model.trashApps.contains { $0.path == active?.path }
+
+        return VStack(spacing: 0) {
             HStack(spacing: 0) {
-                leftAppListPane
+                leftAppListPane(trashList: trashList, installedList: installedList, active: active)
                     .disabled(model.writing)
                     .frame(width: 264)
 
@@ -2686,11 +2753,15 @@ struct UninstallWorkspaceView: View {
                     .fill(JingTheme.settingsHairline(scheme))
                     .frame(width: 0.5)
 
-                rightAnatomyPane
+                rightAnatomyPane(active: active, isTrashed: isTrashed)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
-            uninstallStickyFooter
+            uninstallStickyFooter(currentApp: active, activeAppIsTrashed: isTrashed)
+        }
+        .onChange(of: active?.path, initial: true) {
+            guard showingDetail, pendingAppDrop == nil, !model.writing, let active else { return }
+            selectApp(active, inTrash: isTrashed)
         }
         .padding(.top, 14)
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { handleAppDrop(providers: $0) }
@@ -2703,7 +2774,7 @@ struct UninstallWorkspaceView: View {
         }
     }
 
-    private var leftAppListPane: some View {
+    private func leftAppListPane(trashList: [JingAppInfo], installedList: [JingAppInfo], active: JingAppInfo?) -> some View {
         VStack(spacing: 10) {
             HStack(spacing: 6) {
                 CapsuleSearchField(
@@ -2730,8 +2801,8 @@ struct UninstallWorkspaceView: View {
             .frame(maxWidth: .infinity)
 
             ScrollView {
-                LazyVStack(spacing: 12) {
-                    if !filteredTrashApps.isEmpty {
+                LazyVStack(alignment: .leading, spacing: 4) {
+                    if !trashList.isEmpty {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("废纸篓新移入 · 待清余痕")
                                 .font(JingType.micro.weight(.medium))
@@ -2739,11 +2810,11 @@ struct UninstallWorkspaceView: View {
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
 
-                            ForEach(filteredTrashApps) { app in
+                            ForEach(trashList) { app in
                                 UninstallAppListRow(
                                     app: app,
                                     inTrash: true,
-                                    isSelected: activeApp?.path == app.path,
+                                    isSelected: active?.path == app.path,
                                     isRunning: isAppRunning(app),
                                     isHomebrew: isAppHomebrew(app),
                                     displaySize: formattedSize(for: app)
@@ -2763,49 +2834,46 @@ struct UninstallWorkspaceView: View {
                         )
                     }
 
-                    VStack(alignment: .leading, spacing: 3) {
-                            HStack {
-                                Text("已安装应用")
-                                    .font(JingType.micro.weight(.medium))
-                                    .foregroundStyle(JingPalette.inkTertiary(scheme))
-                                Spacer()
-                                if model.appListRefreshing || model.appListLoading {
-                                    ZenInkRippleSpinner(size: 13)
-                                }
-                                JingCircleIconButton(
-                                    systemImage: "arrow.clockwise",
-                                    label: "刷新应用列表",
-                                    size: 22
-                                ) {
-                                    model.loadApps(force: true)
-                                }
-                                .disabled(model.writing)
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.top, 4)
-                            .padding(.bottom, 2)
-
-                            if filteredInstalledApps.isEmpty {
-                                Text("无匹配应用")
-                                    .font(JingType.secondary)
-                                    .foregroundStyle(JingPalette.inkTertiary(scheme))
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 18)
-                            } else {
-                                ForEach(filteredInstalledApps) { app in
-                                    UninstallAppListRow(
-                                        app: app,
-                                        inTrash: false,
-                                        isSelected: activeApp?.path == app.path,
-                                        isRunning: isAppRunning(app),
-                                        isHomebrew: isAppHomebrew(app),
-                                        displaySize: formattedSize(for: app)
-                                    ) {
-                                        selectApp(app, inTrash: false)
-                                    }
-                                }
-                            }
+                    HStack {
+                        Text("已安装应用")
+                            .font(JingType.micro.weight(.medium))
+                            .foregroundStyle(JingPalette.inkTertiary(scheme))
+                        Spacer()
+                        if model.appListRefreshing || model.appListLoading {
+                            ZenInkRippleSpinner(size: 13)
                         }
+                        JingCircleIconButton(
+                            systemImage: "arrow.clockwise",
+                            label: "刷新应用列表",
+                            size: 22
+                        ) {
+                            model.loadApps(force: true)
+                        }
+                        .disabled(model.writing)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.top, 4)
+                    .padding(.bottom, 2)
+
+                    if installedList.isEmpty {
+                        Text("无匹配应用")
+                            .font(JingType.secondary)
+                            .foregroundStyle(JingPalette.inkTertiary(scheme))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 18)
+                    }
+                    ForEach(installedList) { app in
+                        UninstallAppListRow(
+                            app: app,
+                            inTrash: false,
+                            isSelected: active?.path == app.path,
+                            isRunning: isAppRunning(app),
+                            isHomebrew: isAppHomebrew(app),
+                            displaySize: formattedSize(for: app)
+                        ) {
+                            selectApp(app, inTrash: false)
+                        }
+                    }
                 }
                 .padding(.bottom, 12)
             }
@@ -2817,9 +2885,8 @@ struct UninstallWorkspaceView: View {
     // MARK: Right '器与痕' Anatomy Pane
 
     @ViewBuilder
-    private var rightAnatomyPane: some View {
-        if let app = activeApp {
-            let isTrashed = activeAppIsTrashed
+    private func rightAnatomyPane(active: JingAppInfo?, isTrashed: Bool) -> some View {
+        if let app = active {
             let rows = model.details[app.path] ?? []
             let appRows = rows.filter { $0.path == app.path || $0.group == "app" }
             let personalDataRows = rows.filter { isUninstallPersonalRow($0, appPath: app.path) }
@@ -2889,14 +2956,16 @@ struct UninstallWorkspaceView: View {
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
 
-                            AppRippleAnatomyDiagram(
-                                appIcon: AppIconCache.icon(for: app.path),
-                                fallbackTitle: app.name,
-                                hasApp: hasAppSelected,
-                                hasCache: hasCacheSelected,
-                                hasPersonal: hasPersonalSelected,
-                                isTrashed: isTrashed
-                            )
+                            AsyncAppIconContent(path: app.path) { icon in
+                                AppRippleAnatomyDiagram(
+                                    appIcon: icon,
+                                    fallbackTitle: app.name,
+                                    hasApp: hasAppSelected,
+                                    hasCache: hasCacheSelected,
+                                    hasPersonal: hasPersonalSelected,
+                                    isTrashed: isTrashed
+                                )
+                            }
                             .frame(width: 156, height: 104)
                         }
                         .padding(.horizontal, 20)
@@ -2944,9 +3013,12 @@ struct UninstallWorkspaceView: View {
                             HStack(spacing: 10) {
                                 if model.inspectingAppPaths.contains(app.path) {
                                     ZenInkRippleSpinner(size: 15)
-                                    Text("正在核对 \(app.name) 的关联文件…")
-                                        .font(JingType.body)
-                                        .foregroundStyle(JingPalette.inkSecondary(scheme))
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        Text("正在核对 \(app.name) 的关联文件…")
+                                            .font(JingType.body)
+                                            .foregroundStyle(JingPalette.inkSecondary(scheme))
+                                        ZenInkSweepIndicator(width: 160)
+                                    }
                                     Spacer()
                                     JingCapsuleButton("取消", scale: .small) {
                                         model.cancelInspection(app.path)
@@ -3025,6 +3097,7 @@ struct UninstallWorkspaceView: View {
                 .padding(.horizontal, 32)
                 .padding(.top, 16)
                 .padding(.bottom, 32)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: model.details[app.path] != nil)
             }
         } else {
             VStack(spacing: 10) {
@@ -3036,8 +3109,7 @@ struct UninstallWorkspaceView: View {
         }
     }
 
-    private var uninstallStickyFooter: some View {
-        let currentApp = activeApp
+    private func uninstallStickyFooter(currentApp: JingAppInfo?, activeAppIsTrashed: Bool) -> some View {
         let activeQuitting = currentApp.map { model.quittingAppID == $0.path } ?? false
         let activeRunning = currentApp.map { isAppRunning($0) } ?? false
 
@@ -3144,6 +3216,7 @@ struct UninstallWorkspaceView: View {
         let lingering = model.quitFailedNames[app.path] ?? []
 
         return HStack(spacing: 12) {
+            if isQuitting { ZenInkRippleSpinner(size: 13) }
             VStack(alignment: .leading, spacing: 3) {
                 Text(
                     isQuitting
@@ -3383,11 +3456,6 @@ struct UninstallWorkspaceView: View {
         return modeByApp[app.path] ?? .full
     }
 
-    private func ensureActiveAppInspectedIfNeeded() {
-        guard !model.writing, let app = activeApp else { return }
-        selectApp(app, inTrash: activeAppIsTrashed)
-    }
-
     private func selectApp(_ app: JingAppInfo, inTrash: Bool) {
         guard !model.writing else { return }
         pendingAppDrop = nil
@@ -3506,12 +3574,7 @@ private struct UninstallAppListRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 10) {
-                Image(nsImage: AppIconCache.icon(for: app.path))
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 32, height: 32)
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .opacity(inTrash ? 0.72 : 1.0)
+                AsyncAppIconView(path: app.path, size: 32, cornerRadius: 8, dimmed: inTrash)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(app.name)

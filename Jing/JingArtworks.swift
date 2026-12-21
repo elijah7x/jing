@@ -462,6 +462,8 @@ struct SingingBowlUninstallHeroView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let hasTrashedAlert: Bool
+    private let isLoading: Bool
+    @State private var loadingStartDate = Date()
     private let onTapRing: (() -> Void)?
 
     @State private var ringStartDate: Date?
@@ -470,8 +472,9 @@ struct SingingBowlUninstallHeroView: View {
 
     private static let ringDuration: TimeInterval = 1.5
 
-    init(hasTrashedAlert: Bool, onTapRing: (() -> Void)? = nil) {
+    init(hasTrashedAlert: Bool, isLoading: Bool = false, onTapRing: (() -> Void)? = nil) {
         self.hasTrashedAlert = hasTrashedAlert
+        self.isLoading = isLoading
         self.onTapRing = onTapRing
     }
 
@@ -479,7 +482,15 @@ struct SingingBowlUninstallHeroView: View {
         let palette = ZenArtPalette.resolve(scheme)
 
         Group {
-            if let startDate = ringStartDate, !reduceMotion {
+            if isLoading && !reduceMotion {
+                TimelineView(.animation) { timeline in
+                    let elapsed = max(0, timeline.date.timeIntervalSince(loadingStartDate))
+                    waterMoonComposition(
+                        palette: palette,
+                        ringElapsed: elapsed.truncatingRemainder(dividingBy: Self.ringDuration)
+                    )
+                }
+            } else if let startDate = ringStartDate, !reduceMotion {
                 TimelineView(.animation) { timeline in
                     let elapsed = max(0, timeline.date.timeIntervalSince(startDate))
                     waterMoonComposition(palette: palette, ringElapsed: elapsed)

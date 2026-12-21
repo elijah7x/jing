@@ -321,6 +321,10 @@ private struct Batch: Sendable {
     var message: JingBannerMessage?
     private(set) var cleanScanned = false
     private(set) var systemCleanScanned = false
+    private(set) var runningAppPaths: Set<String> = []
+    @ObservationIgnored private var runningRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var runningAppsInitialized = false
+    @ObservationIgnored private var nonWorkspaceRunningPaths: Set<String> = []
     private(set) var quittingAppID: String?
     private(set) var quitFailedNames = [String: [String]]()
     private(set) var manualStorageItems: [ManualStorageItem] = []
@@ -656,6 +660,7 @@ private struct Batch: Sendable {
         appStampsByPath = result.stampsByPath
         appListLoaded = true
         appListGeneration &+= 1
+        refreshRunningApps()
         observeTrash()
         if let app = reinspect {
             inspect(app, inTrash: false, autoSelectKeepBundle: keepBundlePaths.contains(app.path))
@@ -688,6 +693,7 @@ private struct Batch: Sendable {
         inspectionErrors[path] = nil
         perAppChoices[path] = nil
         quitFailedNames[path] = nil
+        nonWorkspaceRunningPaths.remove(path)
         if removed { keepBundlePaths.remove(path) }
         if activeUninstallAppPath == path {
             choices[.uninstall] = []
@@ -696,17 +702,72 @@ private struct Batch: Sendable {
     }
 
     func isAppLiveRunning(_ app: JingAppInfo) -> Bool {
-        !AppTerminator.runningInstances(bundleID: app.bundleID, appURL: URL(filePath: app.path)).isEmpty
+        runningAppPaths.contains(app.path)
+    }
+
+    func refreshRunningApps() {
+        runningRefreshTask?.cancel()
+        let raw = AppTerminator.snapshotRawRunningProcesses()
+        let allApps = apps + trashApps
+        let allPaths = allApps.map(\.path)
+        let trackedNonWorkspace = allApps
+            .filter { nonWorkspaceRunningPaths.contains($0.path) }
+            .map { (path: $0.path, bundleID: $0.bundleID) }
+        runningRefreshTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            let worker = Task.detached(priority: .utility) { () -> (Set<String>, Set<String>) in
+                let index = AppTerminator.RunningAppIndex.build(from: raw)
+                guard !Task.isCancelled else { return ([], []) }
+                let paths = index.runningAppPaths(among: allPaths)
+                guard !trackedNonWorkspace.isEmpty else { return (paths, []) }
+                let processSnapshot = ProcessSnapshot.capture()
+                guard !Task.isCancelled else { return (paths, []) }
+                var stopped = Set<String>()
+                for entry in trackedNonWorkspace where !paths.contains(entry.path) {
+                    let info = NSDictionary(contentsOfFile: entry.path + "/Contents/Info.plist")
+                        ?? NSDictionary(contentsOfFile: entry.path + "/Info.plist")
+                    let executableName = info?["CFBundleExecutable"] as? String
+                    if !processSnapshot.isAppRunning(appPath: entry.path,
+                                                     executableName: executableName,
+                                                     bundleID: entry.bundleID) {
+                        stopped.insert(entry.path)
+                    }
+                }
+                return (paths, stopped)
+            }
+            let (paths, stoppedNonWorkspace) = await withTaskCancellationHandler(operation: { await worker.value },
+                                                                                 onCancel: { worker.cancel() })
+            guard let self, !Task.isCancelled else { return }
+            self.runningRefreshTask = nil
+            let previous = self.runningAppPaths
+            let wasInitialized = self.runningAppsInitialized
+            self.runningAppsInitialized = true
+            if self.runningAppPaths != paths { self.runningAppPaths = paths }
+            self.nonWorkspaceRunningPaths.subtract(paths)
+            self.nonWorkspaceRunningPaths.subtract(stoppedNonWorkspace)
+            var dropped = wasInitialized ? previous.subtracting(paths) : Set<String>()
+            dropped.formUnion(stoppedNonWorkspace)
+            self.reconcileRunningState(dropped: dropped, isInitialSnapshot: !wasInitialized)
+        }
     }
 
     func refreshRunningState() {
+        refreshRunningApps()
+    }
+
+    private func reconcileRunningState(dropped: Set<String>, isInitialSnapshot: Bool) {
         guard !writing else { return }
         for app in apps + trashApps where quittingAppID != app.path {
+            guard !isAppLiveRunning(app) else { continue }
             let runningPlan = reviews[app.path]?.items.contains { $0.availability == .running } == true
-            guard runningPlan || quitFailedNames[app.path] != nil, !isAppLiveRunning(app) else { continue }
-            quitFailedNames[app.path] = nil
-            if runningPlan, activeUninstallAppPath == app.path {
-                reinspectUninstallApp(app, keepAppBundle: keepBundlePaths.contains(app.path))
+            let initialMismatch = isInitialSnapshot && runningPlan && !nonWorkspaceRunningPaths.contains(app.path)
+            let quitFailedRecovered = quitFailedNames[app.path] != nil && !nonWorkspaceRunningPaths.contains(app.path)
+            if dropped.contains(app.path) || quitFailedRecovered || initialMismatch {
+                nonWorkspaceRunningPaths.remove(app.path)
+                quitFailedNames[app.path] = nil
+                if runningPlan, activeUninstallAppPath == app.path, !inspectingAppPaths.contains(app.path) {
+                    reinspectUninstallApp(app, keepAppBundle: keepBundlePaths.contains(app.path))
+                }
             }
         }
     }
@@ -725,10 +786,15 @@ private struct Batch: Sendable {
         setKeepBundle(keep, for: app.path)
         choices[.uninstall] = perAppChoices[app.path] ?? []
         if let review = reviews[app.path] {
-            if !isAppLiveRunning(app) {
-                quitFailedNames[app.path] = nil
-                if review.items.contains(where: { $0.availability == .running }) {
-                    reinspectUninstallApp(app, inTrash: inTrash, keepAppBundle: keep)
+            let hasRunningRows = review.items.contains(where: { $0.availability == .running })
+            if runningAppsInitialized && !isAppLiveRunning(app) {
+                if nonWorkspaceRunningPaths.contains(app.path) {
+                    if hasRunningRows { refreshRunningApps() }
+                } else {
+                    quitFailedNames[app.path] = nil
+                    if hasRunningRows {
+                        reinspectUninstallApp(app, inTrash: inTrash, keepAppBundle: keep)
+                    }
                 }
             }
             return
@@ -758,6 +824,7 @@ private struct Batch: Sendable {
             guard let self, !Task.isCancelled else { return }
             self.pending = nil
             self.quittingAppID = nil
+            self.refreshRunningApps()
             self.progress = ""
             self.busy = false
             switch outcome {
@@ -935,14 +1002,19 @@ private struct Batch: Sendable {
                     // A termination notification can arrive while the scanner still holds
                     // its earlier process snapshot. Retry once without looping on helpers.
                     let running = isAppLiveRunning(app)
-                    if !running, snapshot.items.contains(where: { $0.availability == .running }),
-                       retriedRunningPaths.insert(path).inserted {
-                        inspectionQueue.append(path)
-                        return
+                    let planRunning = snapshot.items.contains(where: { $0.availability == .running })
+                    if runningAppsInitialized && !running && planRunning {
+                        if retriedRunningPaths.insert(path).inserted {
+                            inspectionQueue.append(path)
+                            return
+                        }
+                        nonWorkspaceRunningPaths.insert(path)
+                    } else {
+                        nonWorkspaceRunningPaths.remove(path)
                     }
                     reviews[path] = snapshot
                     details[path] = snapshot.rows(protected: protectedPaths, whitelist: whitelistRules)
-                    if !running { quitFailedNames[path] = nil }
+                    if !running && !planRunning { quitFailedNames[path] = nil }
                     applyDefaultSelection(for: app, keepAppBundle: keepBundlePaths.contains(path))
                 } catch PlanError.failed(77) {
                     inspectionErrors[path] = JingBannerMessage("此应用受保护或没有访问权限。", recovery: .permissions)
@@ -957,6 +1029,10 @@ private struct Batch: Sendable {
 
     private func rebuild() {
         reloadWhitelist()
+        rebuildRows()
+    }
+
+    private func rebuildRows() {
         cleanRows = cleanPlan?.rows(protected: protectedPaths, whitelist: whitelistRules) ?? []
         details = reviews.mapValues { $0.rows(protected: protectedPaths, whitelist: whitelistRules) }
         choices[.clean]?.formIntersection(cleanRows.filter { !$0.blocked }.map(\.path))
@@ -1029,25 +1105,89 @@ private struct Batch: Sendable {
         rebuild()
     }
 
+    private func beginValidation() {
+        writing = true
+        busy = true
+        results = []
+        message = nil
+        progress = "正在核验已选项目…"
+        lastRecoveryTarget = nil
+    }
+
+    private func failValidation(_ text: String, restoring receipt: [JingResult] = []) {
+        writing = false
+        busy = false
+        progress = ""
+        results = receipt
+        message = JingBannerMessage(text, recovery: .rescan)
+        drainInspections()
+    }
+
+    private func loadValidationRules() async {
+        let legacy = legacyProtectedPaths
+        let (rules, migrated) = await Task.detached(priority: .userInitiated) {
+            var migrated = false
+            if !legacy.isEmpty {
+                do {
+                    try MoleWhitelist.migrateLegacy(Array(legacy).sorted())
+                    migrated = true
+                } catch {
+                    // Continue protecting legacy entries until migration succeeds.
+                }
+            }
+            return (MoleWhitelist.loadRules(), migrated)
+        }.value
+        if migrated {
+            legacyProtectedPaths.subtract(legacy)
+            UserDefaults.standard.removeObject(forKey: "protectedPaths")
+        }
+        let paths = rules.userExactPaths.union(legacyProtectedPaths)
+        if rules != whitelistRules || paths != protectedPaths {
+            whitelistRules = rules
+            protectedPaths = paths
+            rebuildRows()
+        }
+    }
+
     func apply() {
         guard !busy, !selected.isEmpty else { return }
-        lastRecoveryTarget = nil
-        let chosenBefore = selected
-        refreshProtectedEntries()
-        guard selected == chosenBefore else {
-            message = JingBannerMessage("保护清单已更新，部分已选项目现已受保护，请复核后再执行。", recovery: .rescan)
-            return
-        }
-        let active = activeUninstallAppPath
-        let plans = [page == .clean ? cleanPlan : active.flatMap { reviews[$0] }].compactMap { $0 }
-        let rows = page == .clean ? cleanRows : (active.flatMap { details[$0] } ?? [])
+        beginValidation()
         let chosen = selected
+        let active = activeUninstallAppPath
+        let targetPage = page
+        Task {
+            await loadValidationRules()
+            guard selected == chosen else {
+                failValidation("保护清单已更新，部分已选项目现已受保护，请复核后再执行。")
+                return
+            }
+            let plans = [page == .clean ? cleanPlan : active.flatMap { reviews[$0] }].compactMap { $0 }
+            let rows = page == .clean ? cleanRows : (active.flatMap { details[$0] } ?? [])
+            let (batches, bytes, failure) = await Task.detached(priority: .userInitiated) {
+                Self.validateSelection(chosen, rows: rows, plans: plans)
+            }.value
+            if let failure {
+                failValidation(failure)
+                return
+            }
+            guard page == targetPage, selected == chosen,
+                  page == .clean || activeUninstallAppPath == active else {
+                failValidation("选择已过期，请重新扫描。")
+                return
+            }
+            appliedBytes = bytes
+            execute(batches)
+        }
+    }
+
+    nonisolated private static func validateSelection(
+        _ chosen: Set<String>, rows: [JingRow], plans: [Snapshot]
+    ) -> ([Batch], Int64, String?) {
         let eligible = rows.filter { !$0.blocked && chosen.contains($0.path) }
         guard Set(eligible.map(\.path)) == chosen, eligible.count == chosen.count,
               !rows.contains(where: { row in !chosen.contains(row.path) &&
                   chosen.contains(where: { row.path.hasPrefix($0 + "/") }) }) else {
-            message = JingBannerMessage("选择包含未勾选或受保护的子项，请逐项复核。", recovery: .rescan)
-            return
+            return ([], 0, "选择包含未勾选或受保护的子项，请逐项复核。")
         }
         // Pass every member. Both workers check nested identities before moving a parent.
         var batches = [Batch]()
@@ -1073,55 +1213,64 @@ private struct Batch: Sendable {
             }
         }
         guard batches.flatMap(\.targets).count == chosen.count else {
-            message = JingBannerMessage("选择已过期，请重新扫描。", recovery: .rescan)
-            return
+            return ([], 0, "选择已过期，请重新扫描。")
         }
-        results = []
         let uncovered = JingFormat.filterUncoveredPaths(chosen)
-        appliedBytes = eligible
+        let bytes = eligible
             .filter { uncovered.contains($0.path) }
             .compactMap(\.bytes)
             .reduce(Int64(0)) { total, bytes in
                 let (next, overflow) = total.addingReportingOverflow(bytes)
                 return overflow ? Int64.max : next
             }
-        execute(batches)
+        return (batches, bytes, nil)
     }
 
     func retry() {
         guard !busy, !results.isEmpty else { return }
-        lastRecoveryTarget = nil
-        guard !retries.isEmpty else { message = JingBannerMessage("没有可安全重试的项目，请重新扫描。", recovery: .rescan); return }
-        reloadWhitelist()
-        let exclusions = protectedPaths
-        var droppedProtected = false
-        var filteredRetries: [Batch] = []
-        for batch in retries {
-            let allowedTargets = batch.targets.filter { target in
-                let p = target.path
-                let isProtected = exclusions.contains(p)
-                    || exclusions.contains(where: { overlaps(p, $0) })
-                    || whitelistRules.protects(p)
-                if isProtected { droppedProtected = true }
-                return !isProtected
-            }
-            if !allowedTargets.isEmpty {
-                filteredRetries.append(Batch(snapshot: batch.snapshot, targets: allowedTargets))
-            }
-        }
-        retries = filteredRetries
-        if droppedProtected {
-            let text = filteredRetries.isEmpty
-                ? "保护清单已更新，原可重试项目现已受保护。"
-                : "保护清单已更新，部分项目现已受保护，请复核后再重试。"
-            message = JingBannerMessage(text, recovery: .rescan)
+        let receipt = results
+        beginValidation()
+        guard !retries.isEmpty else {
+            failValidation("没有可安全重试的项目，请重新扫描。", restoring: receipt)
             return
         }
-        appliedBytes = 0
-        execute(retries)
+        Task {
+            await loadValidationRules()
+            let exclusions = protectedPaths
+            let rules = whitelistRules
+            let pendingRetries = retries
+            let (filteredRetries, droppedProtected) = await Task.detached(priority: .userInitiated) {
+                var droppedProtected = false
+                var filteredRetries: [Batch] = []
+                for batch in pendingRetries {
+                    let allowedTargets = batch.targets.filter { target in
+                        let p = target.path
+                        let isProtected = exclusions.contains(p)
+                            || exclusions.contains(where: { overlaps(p, $0) })
+                            || rules.protects(p)
+                        if isProtected { droppedProtected = true }
+                        return !isProtected
+                    }
+                    if !allowedTargets.isEmpty {
+                        filteredRetries.append(Batch(snapshot: batch.snapshot, targets: allowedTargets))
+                    }
+                }
+                return (filteredRetries, droppedProtected)
+            }.value
+            retries = filteredRetries
+            if droppedProtected {
+                let text = filteredRetries.isEmpty
+                    ? "保护清单已更新，原可重试项目现已受保护。"
+                    : "保护清单已更新，部分项目现已受保护，请复核后再重试。"
+                failValidation(text, restoring: receipt)
+                return
+            }
+            appliedBytes = 0
+            execute(retries, priorReceipt: receipt)
+        }
     }
 
-    private func execute(_ batches: [Batch]) {
+    private func execute(_ batches: [Batch], priorReceipt: [JingResult] = []) {
         cancelUninstallWork()
         writing = true
         busy = true
@@ -1129,7 +1278,7 @@ private struct Batch: Sendable {
         retries = []
         let engine = MoleEngine(directory: directory)
         Task {
-            var receipt = results
+            var receipt = priorReceipt
             for (index, batch) in batches.enumerated() {
                 let owner = batch.snapshot.owner
                 let isHomebrewApp = owner.map { owner in
@@ -1209,6 +1358,7 @@ private struct Batch: Sendable {
         hasTrashBaseline = false
         for entry in trashApps { invalidate(entry.path, removed: true) }
         trashApps = []
+        refreshRunningApps()
         trashMonitoringMessage = note
     }
 
@@ -1299,5 +1449,6 @@ private struct Batch: Sendable {
             }
         }
         knownTrash = next
+        refreshRunningApps()
     }
 }

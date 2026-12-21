@@ -30,12 +30,20 @@ struct Workspace: View {
         model.cleanIndex.overview
     }
 
+    private var hasUninstallDetail: Bool {
+        !model.apps.isEmpty || !model.trashApps.isEmpty || model.appListLoading
+    }
+
+    private var hasUninstallSplitContent: Bool {
+        !model.apps.isEmpty || !model.trashApps.isEmpty
+    }
+
     private var isDetailStage: Bool {
         switch model.page {
         case .clean:
             return model.cleanScanned && cleanOverview.reclaimableCount > 0
         case .uninstall:
-            return uninstallShowingDetail && (!model.apps.isEmpty || !model.trashApps.isEmpty)
+            return uninstallShowingDetail && hasUninstallSplitContent
         }
     }
 
@@ -445,7 +453,7 @@ struct Workspace: View {
         setSettingsPresented(false)
         guard model.page != target else { return }
         runAnimated(.easeOut(duration: 0.20), reduceMotion: reduceMotion) {
-            if target == .uninstall && !model.apps.isEmpty { uninstallShowingDetail = true }
+            if target == .uninstall { uninstallShowingDetail = hasUninstallDetail }
             model.page = target
         }
     }
