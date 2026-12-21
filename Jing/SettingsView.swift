@@ -8,6 +8,9 @@ import SwiftUI
 struct JingSettingsView: View {
     let preferences: JingPreferences
     let permissions: PermissionCompanionController
+    let protectedEntries: [JingProtectedEntry]
+    let onRemoveProtectedEntry: (JingProtectedEntry) -> Void
+    let onBack: () -> Void
     private var updater: JingUpdater { JingUpdater.shared }
 
     @Environment(\.colorScheme) private var scheme
@@ -16,10 +19,12 @@ struct JingSettingsView: View {
     @State private var permissionsExpanded = false
     @State private var permissionsHeaderHovered = false
 
-    /// Hushwood family section title: title3 semibold in secondary ink.
+    @State private var whitelistExpanded = false
+    @State private var whitelistHeaderHovered = false
+
     private func sectionTitle(_ text: String) -> some View {
         Text(text)
-            .font(.system(size: 15, weight: .semibold))
+            .font(JingType.sectionTitle)
             .foregroundStyle(JingTheme.inkSecondary(scheme))
             .padding(.leading, 4)
     }
@@ -29,16 +34,22 @@ struct JingSettingsView: View {
 
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 30) {
+                WhisperBackButton(action: onBack)
+                    .padding(.leading, -6)
+                    .padding(.bottom, -8)
+
                 appearanceSection(backdropOpacity: $preferences.backdropOpacity)
 
                 permissionsSection
+
+                whitelistSection
 
                 updateSection
             }
             .frame(maxWidth: 500, alignment: .leading)
             .padding(.horizontal, 36)
-            .padding(.top, 36)
-            .padding(.bottom, 40)
+            .padding(.top, 44)
+            .padding(.bottom, 76)
             .frame(maxWidth: .infinity, alignment: .center)
         }
         .onAppear {
@@ -54,7 +65,7 @@ struct JingSettingsView: View {
                 HStack(alignment: .center, spacing: 16) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("窗口透明度")
-                            .font(.system(size: 13.5, weight: .medium))
+                            .font(JingType.settingTitle)
                             .foregroundStyle(JingTheme.inkPrimary(scheme))
 
                         Text(
@@ -62,7 +73,7 @@ struct JingSettingsView: View {
                                 ? "系统已开启「降低透明度」，当前使用纯色背景"
                                 : "调节窗口背景的通透程度"
                         )
-                        .font(.system(size: 11.5, weight: .regular))
+                        .font(JingType.caption)
                         .foregroundStyle(JingTheme.inkSecondary(scheme))
                     }
 
@@ -129,7 +140,7 @@ struct JingSettingsView: View {
             HStack(alignment: .center, spacing: 16) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("系统权限")
-                        .font(.system(size: 13.5, weight: .medium))
+                        .font(JingType.settingTitle)
                         .foregroundStyle(JingTheme.inkPrimary(scheme))
 
                     Text(
@@ -137,7 +148,7 @@ struct JingSettingsView: View {
                             ? "完全磁盘访问、App 管理与访达控制均已授权"
                             : "仍有权限未开启，部分扫描或卸载将受限"
                     )
-                    .font(.system(size: 11.5, weight: .regular))
+                    .font(JingType.caption)
                     .foregroundStyle(
                         permissions.allGranted ? JingTheme.inkSecondary(scheme) : JingTheme.amberText(scheme)
                     )
@@ -148,8 +159,8 @@ struct JingSettingsView: View {
                 if permissions.allGranted {
                     HStack(spacing: 6) {
                         Text("已授权")
-                            .font(.system(size: 11.5, weight: .regular))
-                            .foregroundStyle(JingTheme.jadeText(scheme))
+                            .font(JingType.caption)
+                            .foregroundStyle(JingTheme.inkSecondary(scheme))
 
                         Image(systemName: "chevron.right")
                             .font(.system(size: 10.5, weight: .semibold))
@@ -175,6 +186,92 @@ struct JingSettingsView: View {
         .accessibilityLabel(permissions.allGranted ? "系统权限均已授权" : "系统权限未全部授权")
     }
 
+    private var whitelistSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionTitle("保护清单")
+
+            JingFlatSettingsTray(padding: 0, cornerRadius: 16) {
+                VStack(spacing: 0) {
+                    whitelistSummaryRow
+
+                    if whitelistExpanded && !protectedEntries.isEmpty {
+                        ForEach(protectedEntries) { entry in
+                            Rectangle()
+                                .fill(JingTheme.settingsHairline(scheme))
+                                .frame(height: 0.5)
+                                .padding(.leading, 16)
+
+                            SettingsWhitelistRow(entry: entry) {
+                                onRemoveProtectedEntry(entry)
+                            }
+                        }
+                        .transition(reduceMotion ? .identity : .opacity)
+                    }
+                }
+            }
+        }
+        .onChange(of: protectedEntries.isEmpty) { _, empty in
+            if empty { whitelistExpanded = false }
+        }
+    }
+
+    private var whitelistSummaryRow: some View {
+        Button {
+            runAnimated(.easeOut(duration: 0.18), reduceMotion: reduceMotion) {
+                whitelistExpanded.toggle()
+            }
+        } label: {
+            HStack(spacing: 16) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("保留路径")
+                        .font(JingType.settingTitle)
+                        .foregroundStyle(JingTheme.inkPrimary(scheme))
+
+                    Text(
+                        protectedEntries.isEmpty
+                            ? "暂无保护规则，可在扫描结果行右侧点击盾牌添加"
+                            : "已保护 \(protectedEntries.count) 条规则，清理与卸载时将自动跳过"
+                    )
+                    .font(JingType.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(
+                        protectedEntries.isEmpty ? JingTheme.inkTertiary(scheme) : JingTheme.inkSecondary(scheme)
+                    )
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                if !protectedEntries.isEmpty {
+                    HStack(spacing: 6) {
+                        Text("\(protectedEntries.count) 项")
+                            .font(JingType.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(JingTheme.inkSecondary(scheme))
+
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(
+                                whitelistHeaderHovered ? JingTheme.inkPrimary(scheme) : JingTheme.inkTertiary(scheme)
+                            )
+                            .rotationEffect(.degrees(whitelistExpanded ? 90 : 0))
+                    }
+                    .fixedSize()
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .frame(minHeight: 58)
+            .background(
+                whitelistHeaderHovered && !protectedEntries.isEmpty ? JingTheme.rowHover(scheme) : Color.clear
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(protectedEntries.isEmpty)
+        .onHover { whitelistHeaderHovered = $0 }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: whitelistHeaderHovered)
+        .help(protectedEntries.isEmpty ? "" : (whitelistExpanded ? "收起" : "展开查看保护规则"))
+    }
+
     private var updateSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             sectionTitle("更新")
@@ -184,11 +281,11 @@ struct JingSettingsView: View {
                 HStack(alignment: .center, spacing: 16) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("自动更新")
-                            .font(.system(size: 13.5, weight: .medium))
+                            .font(JingType.settingTitle)
                             .foregroundStyle(JingTheme.inkPrimary(scheme))
 
                         Text("在后台检查新版本，并在 Jing 闲置时自动安装")
-                            .font(.system(size: 11.5, weight: .regular))
+                            .font(JingType.caption)
                             .foregroundStyle(JingTheme.inkSecondary(scheme))
                             .lineLimit(1)
                     }
@@ -213,12 +310,12 @@ struct JingSettingsView: View {
                 HStack(alignment: .center, spacing: 16) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("当前版本 \(updater.currentVersionDisplay)")
-                            .font(.system(size: 13.5, weight: .medium))
+                            .font(JingType.settingTitle)
                             .monospacedDigit()
                             .foregroundStyle(JingTheme.inkPrimary(scheme))
 
                         Text(updateStatusText)
-                            .font(.system(size: 11.5, weight: .regular))
+                            .font(JingType.caption)
                             .monospacedDigit()
                             .foregroundStyle(updateStatusColor)
                             .lineLimit(2)
@@ -311,7 +408,7 @@ private struct JingOpacitySlider: View {
             if !disabled {
                 ZStack {
                     Text("默认")
-                        .font(.system(size: 11, weight: .regular))
+                        .font(JingType.micro)
                         .padding(.horizontal, 6)
                         .frame(height: 20)
                         .hidden()
@@ -324,7 +421,7 @@ private struct JingOpacitySlider: View {
                             }
                         } label: {
                             Text("默认")
-                                .font(.system(size: 11, weight: .regular))
+                                .font(JingType.micro)
                                 .lineLimit(1)
                                 .foregroundStyle(
                                     resetHovered
@@ -352,7 +449,7 @@ private struct JingOpacitySlider: View {
             }
 
             Image(systemName: "circle.dotted")
-                .font(.system(size: 12, weight: .regular))
+                .font(JingType.secondary)
                 .foregroundStyle(JingTheme.inkSecondary(scheme))
                 .help("更通透")
 
@@ -363,13 +460,75 @@ private struct JingOpacitySlider: View {
                 .accessibilityLabel("窗口透明度")
 
             Image(systemName: "circle.fill")
-                .font(.system(size: 12, weight: .regular))
+                .font(JingType.secondary)
                 .foregroundStyle(JingTheme.inkSecondary(scheme))
                 .help("更厚实")
         }
         .disabled(disabled)
         .opacity(disabled ? 0.45 : 1.0)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: showReset)
+    }
+}
+
+@MainActor
+private struct SettingsWhitelistRow: View {
+    let entry: JingProtectedEntry
+    let onRemove: () -> Void
+
+    @Environment(\.colorScheme) private var scheme
+    @State private var folderHovered = false
+
+    private var displayPath: String {
+        let home = NSHomeDirectory()
+        guard entry.pattern == home || entry.pattern.hasPrefix(home + "/") else { return entry.pattern }
+        return "~" + entry.pattern.dropFirst(home.count)
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(displayPath)
+                    .font(JingType.monoPath)
+                    .foregroundStyle(JingTheme.inkPrimary(scheme).opacity(0.86))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(entry.pattern)
+
+                if entry.isGlob {
+                    Text("通配")
+                        .font(JingType.micro)
+                        .foregroundStyle(JingTheme.inkTertiary(scheme))
+                        .fixedSize()
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if entry.isGlob {
+                Color.clear.frame(width: 24, height: 24)
+            } else {
+                Button {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: entry.pattern)])
+                } label: {
+                    Image(systemName: "folder")
+                        .font(JingType.secondary)
+                        .foregroundStyle(folderHovered ? JingTheme.inkPrimary(scheme) : JingTheme.inkTertiary(scheme))
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { folderHovered = $0 }
+                .help("在访达中显示")
+                .accessibilityLabel("在访达中显示 \(displayPath)")
+            }
+
+            JingDestructiveHoverButton("移除", scale: .small, prominent: false) {
+                onRemove()
+            }
+            .fixedSize()
+            .accessibilityLabel("从保护清单移除 \(displayPath)")
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
     }
 }
 
@@ -390,21 +549,21 @@ private struct SettingsPermissionRow: View {
         HStack(alignment: .center, spacing: 12) {
             ZStack {
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(granted ? JingTheme.jadeBg(scheme) : JingTheme.settingsIconTileFill(scheme))
+                    .fill(JingTheme.settingsIconTileFill(scheme))
 
                 Image(systemName: kind.symbolName)
-                    .font(.system(size: 13.5, weight: .regular))
-                    .foregroundStyle(granted ? JingTheme.jadeText(scheme) : JingTheme.inkSecondary(scheme))
+                    .font(JingType.body)
+                    .foregroundStyle(granted ? JingTheme.inkPrimary(scheme).opacity(0.78) : JingTheme.inkSecondary(scheme))
             }
             .frame(width: 32, height: 32)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(kind.title)
-                    .font(.system(size: 13.5, weight: .medium))
+                    .font(JingType.settingTitle)
                     .foregroundStyle(JingTheme.inkPrimary(scheme))
 
                 Text(kind.rationale)
-                    .font(.system(size: 11.5, weight: .regular))
+                    .font(JingType.caption)
                     .foregroundStyle(JingTheme.inkSecondary(scheme))
                     .lineLimit(1)
             }
@@ -450,17 +609,17 @@ private struct SettingsPermissionRow: View {
     private var grantedPill: some View {
         HStack(spacing: 4) {
             Text("✓")
-                .font(.system(size: 11, weight: .medium))
+                .font(JingType.micro)
             Text("已授权")
-                .font(.system(size: 11.5, weight: .regular))
+                .font(JingType.caption)
         }
-        .foregroundStyle(JingTheme.jadeText(scheme))
+        .foregroundStyle(JingTheme.inkSecondary(scheme))
         .padding(.horizontal, 10)
         .frame(height: 24)
         .fixedSize(horizontal: true, vertical: false)
-        .background(Capsule().fill(JingTheme.jadeBg(scheme)))
+        .background(Capsule().fill(JingTheme.settingsIconTileFill(scheme)))
         .overlay(
-            Capsule().strokeBorder(JingTheme.jadeBorder(scheme), lineWidth: 1)
+            Capsule().strokeBorder(JingTheme.settingsHairline(scheme), lineWidth: 1)
         )
     }
 }
@@ -468,50 +627,8 @@ private struct SettingsPermissionRow: View {
 // MARK: - Restrained Titlebar Controls
 
 @MainActor
-struct WhisperSettingsButton: View {
-    static let size: CGFloat = 24
-    let isActive: Bool
-    let action: () -> Void
-
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var hovered = false
-
-    private var foregroundColor: Color {
-        (isActive || hovered) ? JingTheme.inkPrimary(scheme) : JingTheme.inkTertiary(scheme)
-    }
-
-    private var backgroundColor: Color {
-        if isActive {
-            return hovered ? JingTheme.pillHoverFill(scheme) : JingTheme.pillFill(scheme)
-        }
-        return hovered ? JingTheme.rowHover(scheme) : Color.clear
-    }
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: "gearshape")
-                .font(.system(size: 13, weight: .regular))
-                .foregroundStyle(foregroundColor)
-                .frame(width: Self.size, height: Self.size)
-                .background(
-                    Circle()
-                        .fill(backgroundColor)
-                )
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovered = $0 }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovered)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isActive)
-        .help(isActive ? "返回主界面" : "设置 (⌘,)")
-        .accessibilityLabel(isActive ? "关闭设置" : "打开设置")
-    }
-}
-
-@MainActor
 struct WhisperBackButton: View {
-    static let height: CGFloat = 28
+    static let height: CGFloat = 30
     let action: () -> Void
 
     @Environment(\.colorScheme) private var scheme
@@ -522,10 +639,10 @@ struct WhisperBackButton: View {
         Button(action: action) {
             HStack(spacing: 5) {
                 Image(systemName: "chevron.left")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 12, weight: .medium))
 
                 Text("返回")
-                    .font(.system(size: 14, weight: .medium))
+                    .font(JingType.body)
                     .lineLimit(1)
             }
             .foregroundStyle(hovered ? JingTheme.inkPrimary(scheme) : JingTheme.inkSecondary(scheme))

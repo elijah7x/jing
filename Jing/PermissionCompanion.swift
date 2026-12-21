@@ -1270,24 +1270,16 @@ private struct PermissionCompanionCardView: View {
 
     private var promptLineText: String {
         if controller.allGranted {
-            return "全部权限已开启"
+            return "全部权限已开启，可关闭此窗口"
         }
-        if controller.mode == .docked {
-            if !controller.isGranted(controller.activeKind) {
-                if controller.activeKind.supportsIconDragDrop {
-                    return "将上方图标拖入\(guideSideWord)列表并开启"
-                }
-                return "在\(guideSideWord)列表中开启 Jing 访达开关"
-            }
-            if !hasRemainingDragPermission {
-                return "点击下方「访达控制」右侧授权即可"
-            }
-            return "当前项已开启，点击下方其余「授权」继续"
+        if controller.mode == .docked && !controller.isGranted(controller.activeKind) {
+            return controller.activeKind.supportsIconDragDrop
+                ? "将图标拖入\(guideSideWord)列表并开启开关"
+                : "在\(guideSideWord)列表中开启 Jing 的访达权限"
         }
-        if !hasRemainingDragPermission {
-            return "点击下方「授权」允许控制访达即可"
-        }
-        return "点击下方授权，将此图标拖入列表并开启"
+        return hasRemainingDragPermission
+            ? "点击下方「授权」继续"
+            : "点击「授权」以允许 Jing 控制访达"
     }
 
     var body: some View {
@@ -1321,7 +1313,7 @@ private struct PermissionCompanionCardView: View {
                     ForEach(Array(JingPermissionKind.allCases.enumerated()), id: \.element.id) { index, kind in
                         if index > 0 {
                             Rectangle()
-                                .fill(JingTheme.hairline(scheme))
+                                .fill(JingTheme.settingsHairline(scheme))
                                 .frame(height: 1)
                                 .padding(.horizontal, 14)
                         }
@@ -1377,12 +1369,8 @@ private struct PermissionCompanionCardView: View {
 
             HStack(alignment: .center, spacing: 5) {
                 Text(promptLineText)
-                    .font(.system(size: 13, weight: .regular))
-                    .foregroundStyle(
-                        controller.allGranted
-                            ? JingTheme.jadeText(scheme)
-                            : JingTheme.inkSecondary(scheme)
-                    )
+                    .font(JingType.body)
+                    .foregroundStyle(JingTheme.inkSecondary(scheme))
                     .lineLimit(1)
 
                 if showDragReplayButton {
@@ -1390,7 +1378,7 @@ private struct PermissionCompanionCardView: View {
                         controller.replayGhostTutorial()
                     } label: {
                         Image(systemName: "arrow.counterclockwise")
-                            .font(.system(size: 11, weight: .medium))
+                            .font(JingType.micro)
                             .foregroundStyle(JingTheme.inkTertiary(scheme))
                             .frame(width: 20, height: 20)
                             .contentShape(Circle())
@@ -1431,6 +1419,13 @@ private struct PermissionCompanionCardView: View {
             .help("关闭")
             .accessibilityLabel("关闭权限浮层")
         }
+        .overlay(alignment: .topTrailing) {
+            Text("\(controller.grantedCount) / 3")
+                .font(JingType.monoPath)
+                .foregroundStyle(JingTheme.inkSecondary(scheme))
+                .frame(height: 24)
+                .accessibilityLabel("已授权 \(controller.grantedCount) 项，共 3 项")
+        }
     }
 
     private func permissionRow(for kind: JingPermissionKind) -> some View {
@@ -1440,32 +1435,28 @@ private struct PermissionCompanionCardView: View {
         return HStack(alignment: .center, spacing: 11) {
             ZStack {
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(
-                        granted
-                            ? JingTheme.jadeBg(scheme)
-                            : JingTheme.pillFill(scheme)
-                    )
+                    .fill(JingTheme.settingsIconTileFill(scheme))
                     .overlay(
                         RoundedRectangle(cornerRadius: 9, style: .continuous)
                             .strokeBorder(
-                                granted ? JingTheme.jadeBorder(scheme) : JingTheme.hairline(scheme),
+                                JingTheme.settingsHairline(scheme),
                                 lineWidth: 0.5
                             )
                     )
 
                 Image(systemName: kind.symbolName)
-                    .font(.system(size: 13.5, weight: .regular))
-                    .foregroundStyle(granted ? JingTheme.jadeText(scheme) : JingTheme.inkSecondary(scheme))
+                    .font(JingType.body)
+                    .foregroundStyle(JingTheme.inkSecondary(scheme))
             }
             .frame(width: 32, height: 32)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(kind.title)
-                    .font(.system(size: 13, weight: .medium))
+                    .font(JingType.settingTitle)
                     .foregroundStyle(JingTheme.inkPrimary(scheme))
 
                 Text(kind.rationale)
-                    .font(.system(size: 11.5, weight: .regular))
+                    .font(JingType.caption)
                     .foregroundStyle(JingTheme.inkSecondary(scheme))
                     .lineLimit(1)
             }
@@ -1486,23 +1477,23 @@ private struct PermissionCompanionCardView: View {
         .padding(.horizontal, 13)
         .padding(.vertical, 9)
         .frame(minHeight: 52)
-        .background(isActiveTarget ? JingTheme.accentSoft(scheme) : Color.clear)
+        .background(isActiveTarget ? JingTheme.rowSelected(scheme) : Color.clear)
     }
 
     private var grantedPill: some View {
         HStack(spacing: 4) {
             Text("✓")
-                .font(.system(size: 11, weight: .medium))
+                .font(JingType.micro)
             Text("已授权")
-                .font(.system(size: 11.5, weight: .regular))
+                .font(JingType.caption)
         }
-        .foregroundStyle(JingTheme.jadeText(scheme))
+        .foregroundStyle(JingTheme.inkSecondary(scheme))
         .padding(.horizontal, 10)
         .frame(height: 24)
         .fixedSize(horizontal: true, vertical: false)
-        .background(Capsule().fill(JingTheme.jadeBg(scheme)))
+        .background(Capsule().fill(JingTheme.settingsIconTileFill(scheme)))
         .overlay(
-            Capsule().strokeBorder(JingTheme.jadeBorder(scheme), lineWidth: 1)
+            Capsule().strokeBorder(JingTheme.settingsHairline(scheme), lineWidth: 1)
         )
     }
 }

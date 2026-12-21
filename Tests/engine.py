@@ -85,7 +85,9 @@ with tempfile.TemporaryDirectory(prefix='jing-fixture-') as tmp:
     whitelist.unlink()
     plan = run(cli,engine,'uninstall', app)
     rows = {x['section']:x for x in plan['items']}
-    assert rows['settings']['policy']=='review' and rows['app']['bundleID']==bid
+    assert (rows['settings']['policy']=='recommended'
+            and rows['settings']['reason']=='personalData'
+            and rows['app']['bundleID']==bid)
     assert rows['cache']['policy']=='recommended' and rows['log']['path']==str(logs)
     sibling = app.parent/'Second Copy.app/Contents'
     sibling.mkdir(parents=True)
@@ -103,9 +105,20 @@ with tempfile.TemporaryDirectory(prefix='jing-fixture-') as tmp:
     assert not cache.exists() and (logs/'log').exists()
     assert len(list(trash.iterdir()))==1 and (next(trash.iterdir())/'payload').read_text()=='sample'
     assert prefs.read_text()=='keep' and preview.read_text()=='unchanged' and info.is_file()
+    extra = cache.parent / (bid + '.permanent')
+    extra.mkdir()
+    (extra / 'payload').write_text('permanent')
+    stat = extra.lstat()
+    extra_stamp = f'{stat.st_dev}:{stat.st_ino}:{stat.st_mtime_ns // 1000000000}'
+    p = subprocess.run(['/bin/bash', str(engine / 'clean-selected.sh'), 'user'],
+                       input=os.fsencode(extra) + b'\0' + extra_stamp.encode() + b'\0',
+                       capture_output=True, timeout=90, env=env)
+    assert p.returncode == 0, p.stderr[-800:]
+    assert p.stdout == os.fsencode(extra) + b'\0deleted\0ok\0', p.stdout
+    assert not extra.exists() and len(list(trash.iterdir())) == 1
     history = run(wrapper, 'history')
     assert history['deletions']
-    assert any(x['command']=='clean' and x['actions']['trashed']==1 and x['items']==1
+    assert any(x['command']=='clean' and x['actions']['removed']==1 and x['items']==1
                for x in history['sessions']), history['sessions'][:2]
-    assert not any(x['command']=='clean-dry-run' and x['actions']['trashed'] for x in history['sessions'])
+    assert not any(x['command']=='clean-dry-run' and x['actions']['removed'] for x in history['sessions'])
     print('PASS: Mole ledger, whitelist, app details, sibling, TTY refusal, cancel, replacement, selective mock Trash, history')

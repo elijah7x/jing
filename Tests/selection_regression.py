@@ -83,7 +83,7 @@ class SelectionRegression(unittest.TestCase):
         rows = []
         for i in range(0, len(fields), 3):
             path, status, reason = fields[i:i + 3]
-            self.assertIn(status, ('trashed', 'skipped', 'failed'))
+            self.assertIn(status, ('trashed', 'uninstalled', 'deleted', 'skipped', 'failed'))
             self.assertTrue(reason)
             rows.append((Path(path), status, reason))
         return rows
@@ -105,7 +105,7 @@ class SelectionRegression(unittest.TestCase):
     def assert_refused(self, args, payload, preserved, *, protocol_error=False, env=None, engine=ENGINE):
         rows = self.invoke(args, payload, protocol_error=protocol_error, env=env, engine=engine)
         for path in preserved:
-            self.assertNotEqual(rows.get(path), 'trashed', f'{path} was trashed')
+            self.assertNotIn(rows.get(path), ('trashed', 'deleted'), f'{path} was removed')
             self.assertTrue(path.exists() or path.is_symlink(), f'{path} disappeared')
         return rows
 
@@ -131,21 +131,16 @@ class SelectionRegression(unittest.TestCase):
         blocker.mkdir()
         (blocker / 'marker').write_text('preexisting')
         rows = self.invoke(self.clean, encode(self.cache))
-        self.assertEqual(rows, {self.cache: 'trashed'})
+        self.assertEqual(rows, {self.cache: 'deleted'})
         self.assertEqual((blocker / 'marker').read_text(), 'preexisting')
         self.assertFalse(self.cache.exists())
-        self.assertEqual([p.read_text() for p in self.trash.rglob('payload')], ['cache'])
-        self.assertGreaterEqual(len(list(self.trash.iterdir())), 2)
+        self.assertEqual(list(self.trash.iterdir()), [blocker])
 
     def test_clean_two_selected_items_with_same_basename(self):
         rows = self.invoke(self.clean, encode(self.cache, self.logs))
-        self.assertEqual(rows, {self.cache: 'trashed', self.logs: 'trashed'})
+        self.assertEqual(rows, {self.cache: 'deleted', self.logs: 'deleted'})
         self.assertFalse(self.cache.exists() or self.logs.exists())
-        # Moving the second folder into the first one would pass a recursive search.
-        moved = list(self.trash.iterdir())
-        self.assertEqual(len(moved), 2)
-        self.assertEqual({p.name: p.read_text() for folder in moved for p in folder.iterdir()},
-                         {'payload': 'cache', 'report': 'report'})
+        self.assertFalse(list(self.trash.iterdir()))
 
     def test_clean_log_parent_replaced(self):
         payload = encode(self.logs)
@@ -159,7 +154,7 @@ class SelectionRegression(unittest.TestCase):
         rows = self.assert_refused(self.clean, payload, [replacement])
         self.assertEqual((archived / self.logs.name / 'report').read_text(), 'report')
         self.assertEqual((replacement / 'report').read_text(), 'replacement')
-        self.assertNotEqual(rows.get(self.logs), 'trashed')
+        self.assertNotIn(rows.get(self.logs), ('trashed', 'deleted'))
         self.assertFalse(list(self.trash.iterdir()))
 
     def test_clean_log_parent_symlinked(self):
@@ -180,7 +175,7 @@ class SelectionRegression(unittest.TestCase):
         self.cache.mkdir()
         (self.cache / 'payload').write_text('replacement')
         rows = self.assert_refused(self.clean, payload, [self.cache])
-        self.assertNotEqual(rows.get(self.cache), 'trashed')
+        self.assertNotIn(rows.get(self.cache), ('trashed', 'deleted'))
         self.assertEqual((self.cache / 'payload').read_text(), 'replacement')
         self.assertEqual((previous / 'payload').read_text(), 'cache')
         self.assertFalse(list(self.trash.iterdir()))
@@ -190,10 +185,10 @@ class SelectionRegression(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr[-600:])
         rows = self.parse_receipts(result.stdout)
         self.assertEqual([(path, status) for path, status, reason in rows],
-                         [(self.cache, 'trashed'), (self.cache, 'skipped')])
+                         [(self.cache, 'deleted'), (self.cache, 'skipped')])
         self.assertEqual(rows[1][2], 'duplicate')
         self.assertFalse(self.cache.exists())
-        self.assertEqual([p.read_text() for p in self.trash.rglob('payload')], ['cache'])
+        self.assertFalse(list(self.trash.iterdir()))
 
     @unittest.skipUnless(Path('/usr/bin/sandbox-exec').exists(), 'requires macOS sandbox-exec')
     def test_nested_unselected_child_protected(self):
@@ -355,6 +350,9 @@ class SelectionRegression(unittest.TestCase):
         shared = self.home / 'Library/Group Containers' / ('group.' + BID)
         shared.mkdir(parents=True)
         (shared / 'shared.db').write_text('shared')
+        rules = self.home / '.config/mole/whitelist'
+        rules.parent.mkdir(parents=True)
+        rules.write_text(str(shared) + '\n')
         rows = self.invoke(args, encode(shared, self.cache))
         self.assertEqual(rows, {shared: 'skipped', self.cache: 'trashed'})
         self.assertEqual((shared / 'shared.db').read_text(), 'shared')

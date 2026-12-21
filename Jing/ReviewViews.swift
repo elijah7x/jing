@@ -42,6 +42,8 @@ enum CleanGroupPolicy: Equatable {
 enum ReceiptCategory: String, CaseIterable, Identifiable {
     case failed
     case skipped
+    case deleted
+    case uninstalled
     case trashed
 
     var id: String { rawValue }
@@ -50,6 +52,8 @@ enum ReceiptCategory: String, CaseIterable, Identifiable {
         switch self {
         case .failed: "失败"
         case .skipped: "已跳过"
+        case .deleted: "已删除"
+        case .uninstalled: "已卸载"
         case .trashed: "已移入"
         }
     }
@@ -58,14 +62,20 @@ enum ReceiptCategory: String, CaseIterable, Identifiable {
         switch self {
         case .failed: "exclamationmark.triangle.fill"
         case .skipped: "arrow.uturn.right.circle.fill"
+        case .deleted: "checkmark.circle.fill"
+        case .uninstalled: "checkmark.circle.fill"
         case .trashed: "checkmark.circle.fill"
         }
     }
 
     static func from(_ item: JingResult) -> ReceiptCategory {
         switch item.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "deleted":
+            return .deleted
         case "trashed":
             return .trashed
+        case "uninstalled":
+            return .uninstalled
         case "skipped":
             return .skipped
         case "failed":
@@ -80,6 +90,8 @@ enum ReceiptFilterTab: String, Identifiable {
     case all
     case failed
     case skipped
+    case deleted
+    case uninstalled
     case trashed
 
     var id: String { rawValue }
@@ -107,6 +119,127 @@ struct CleanGroupSection: Identifiable {
     let selectedBytes: Int64
 }
 
+/// Selection-independent part of a clean group: computed once per scan result.
+struct CleanSectionBase: Identifiable {
+    let id: String
+    let subtitle: String
+    let policy: CleanGroupPolicy
+    let rows: [JingRow]
+    let selectablePaths: Set<String>
+    let totalBytes: Int64
+    let unknownCount: Int
+    let recommendedCount: Int
+
+    static func build(from rows: [JingRow]) -> [CleanSectionBase] {
+        var bucketOrder: [String] = []
+        var buckets: [String: [JingRow]] = [:]
+        for row in rows {
+            let key = JingFormat.groupTitle(row.group)
+            if buckets[key] == nil {
+                bucketOrder.append(key)
+            }
+            buckets[key, default: []].append(row)
+        }
+
+        let sections: [CleanSectionBase] = bucketOrder.compactMap { key in
+            guard let rawRows = buckets[key], !rawRows.isEmpty else { return nil }
+            let sortedRows = rawRows.sorted { lhs, rhs in
+                if lhs.blocked != rhs.blocked { return !lhs.blocked }
+                let lb = lhs.bytes ?? -1
+                let rb = rhs.bytes ?? -1
+                if lb != rb { return lb > rb }
+                return lhs.path < rhs.path
+            }
+            let counted = sortedRows.filter { !$0.blocked || $0.isRunningLocked }
+            let uncoveredAll = JingFormat.filterUncoveredPaths(Set(counted.map(\.path)))
+            var totalBytes: Int64 = 0
+            var unknown = 0
+            for row in counted where uncoveredAll.contains(row.path) {
+                if let b = row.bytes {
+                    totalBytes = Int64.max - totalBytes >= b ? totalBytes + b : Int64.max
+                } else {
+                    unknown += 1
+                }
+            }
+            let selectable = sortedRows.filter { !$0.blocked }
+            let safeRecommended = JingFormat.safeRecommendedBatch(sortedRows)
+
+            let policy: CleanGroupPolicy
+            if selectable.isEmpty {
+                policy = .blocked
+            } else if !safeRecommended.isEmpty && safeRecommended.count == selectable.count {
+                policy = .recommended
+            } else {
+                policy = .review
+            }
+
+            return CleanSectionBase(
+                id: key,
+                subtitle: JingFormat.groupSubtitle(for: key, policy: policy),
+                policy: policy,
+                rows: sortedRows,
+                selectablePaths: Set(selectable.map(\.path)),
+                totalBytes: totalBytes,
+                unknownCount: unknown,
+                recommendedCount: safeRecommended.count
+            )
+        }
+
+        return sections.sorted { lhs, rhs in
+            let lr = JingFormat.cleanGroupRank(lhs.id)
+            let rr = JingFormat.cleanGroupRank(rhs.id)
+            if lr != rr {
+                return lr < rr
+            }
+            if lhs.totalBytes != rhs.totalBytes {
+                return lhs.totalBytes > rhs.totalBytes
+            }
+            return lhs.id.localizedStandardCompare(rhs.id) == .orderedAscending
+        }
+    }
+
+    /// Cheap per-render projection: only selection-dependent numbers are computed here.
+    func section(selected: Set<String>) -> CleanGroupSection {
+        let selectedRows = rows.filter { selectablePaths.contains($0.path) && selected.contains($0.path) }
+        let uncoveredSelected = JingFormat.filterUncoveredPaths(Set(selectedRows.map(\.path)))
+        var selBytes: Int64 = 0
+        for row in selectedRows where uncoveredSelected.contains(row.path) {
+            if let b = row.bytes {
+                selBytes = Int64.max - selBytes >= b ? selBytes + b : Int64.max
+            }
+        }
+        return CleanGroupSection(
+            id: id,
+            title: id,
+            subtitle: subtitle,
+            policy: policy,
+            rows: rows,
+            totalBytes: totalBytes,
+            unknownCount: unknownCount,
+            selectableCount: selectablePaths.count,
+            recommendedCount: recommendedCount,
+            selectedCount: selectedRows.count,
+            selectedBytes: selBytes
+        )
+    }
+}
+
+/// Everything derived from one clean scan result, rebuilt only when `cleanRows` changes.
+struct CleanScanIndex {
+    let uniqueRows: [JingRow]
+    let overview: CleanScanOverview
+    let sections: [CleanSectionBase]
+
+    static let empty = CleanScanIndex(rows: [])
+
+    init(rows: [JingRow]) {
+        let unique = JingFormat.uniqueRows(rows)
+        uniqueRows = unique
+        overview = JingFormat.cleanOverview(rows: unique)
+        sections = CleanSectionBase.build(from: unique)
+    }
+}
+
 struct JingSelectionSummary {
     let count: Int
     let knownBytes: Int64
@@ -115,6 +248,7 @@ struct JingSelectionSummary {
     let affectedApps: [JingAppInfo]
     let appBundleCount: Int
     let dataRowCount: Int
+    var homebrewBundleCount: Int = 0
 
     var isEmpty: Bool { count == 0 }
 
@@ -133,6 +267,8 @@ struct JingSelectionSummary {
 struct CleanScanOverview {
     let reclaimableCount: Int
     let reclaimableBytes: Int64
+    let runningLockedCount: Int
+    let runningLockedBytes: Int64
     let recommendedBytes: Int64
     let reviewBytes: Int64
     let protectedBytes: Int64
@@ -141,7 +277,7 @@ struct CleanScanOverview {
     let groupCount: Int
 }
 
-// MARK: - Palette Tokens (Delegated to JingTheme Clear-Glass & Oort Clear-Sky Azure)
+// MARK: - Palette Tokens (Delegated to JingTheme · 雅黑 ink-led, amber for status only)
 
 enum JingPalette {
     static func inkPrimary(_ scheme: ColorScheme) -> Color {
@@ -156,42 +292,17 @@ enum JingPalette {
         JingTheme.inkTertiary(scheme)
     }
 
-    static func accent(_ scheme: ColorScheme) -> Color {
-        JingTheme.accent(scheme)
+    /// 雅黑 control contract: checked boxes, focus rings and selection all resolve to ink, never accent blue.
+    static func inkControlFill(_ scheme: ColorScheme) -> Color {
+        JingTheme.inkControlFill(scheme)
     }
 
-    static func accentStrong(_ scheme: ColorScheme) -> Color {
-        JingTheme.accentStrong(scheme)
+    static func inkControlForeground(_ scheme: ColorScheme) -> Color {
+        JingTheme.inkControlForeground(scheme)
     }
 
-    static func accentSoft(_ scheme: ColorScheme) -> Color {
-        JingTheme.accentSoft(scheme)
-    }
-
-    static func accentBorder(_ scheme: ColorScheme) -> Color {
-        JingTheme.accentBorder(scheme)
-    }
-
-    static func reviewBar(_ scheme: ColorScheme) -> Color {
-        JingTheme.accent(scheme).opacity(scheme == .dark ? 0.56 : 0.48)
-    }
-
-    static func protectedBar(_ scheme: ColorScheme) -> Color {
-        scheme == .dark
-            ? Color(.sRGB, red: 158 / 255.0, green: 172 / 255.0, blue: 188 / 255.0, opacity: 0.45)
-            : Color(.sRGB, red: 152 / 255.0, green: 164 / 255.0, blue: 178 / 255.0, opacity: 0.45)
-    }
-
-    static func celadonText(_ scheme: ColorScheme) -> Color {
-        JingTheme.jadeText(scheme)
-    }
-
-    static func celadonFill(_ scheme: ColorScheme) -> Color {
-        JingTheme.jadeBg(scheme)
-    }
-
-    static func celadonBorder(_ scheme: ColorScheme) -> Color {
-        JingTheme.jadeBorder(scheme)
+    static func inkFocusBorder(_ scheme: ColorScheme) -> Color {
+        JingTheme.inkFocusBorder(scheme)
     }
 
     static func amberAccent(_ scheme: ColorScheme) -> Color {
@@ -384,16 +495,35 @@ enum JingFormat {
         return last.isEmpty ? row.path : last
     }
 
+    static let cleanGroupOrder: [String] = [
+        "App 缓存与日志",
+        "通讯工具",
+        "开发工具",
+        "AI 工具",
+        "安装包",
+        "孤立应用残留",
+        "废纸篓",
+        "系统数据",
+        "大文件与项目产物"
+    ]
+
+    static func cleanGroupRank(_ title: String) -> Int {
+        cleanGroupOrder.firstIndex(of: title) ?? cleanGroupOrder.count
+    }
+
     static func groupTitle(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "其他项目" }
+        if cleanGroupOrder.contains(trimmed) {
+            return trimmed
+        }
         switch trimmed.lowercased() {
         case "app", "application", "bundle":
             return "应用本体"
         case "log", "logs", "diagnostics", "diagnostic_reports", "crash":
-            return "日志与诊断"
+            return "App 缓存与日志"
         case "cache", "caches", "user_caches", "temp", "temporary", "temporary cache":
-            return "应用缓存"
+            return "App 缓存与日志"
         case "preferences", "preference", "settings", "plist":
             return "偏好设置"
         case "support", "application_support", "application support", "data":
@@ -409,15 +539,15 @@ enum JingFormat {
         case "launch", "launch_agents", "launch_daemons", "login_items", "daemons":
             return "启动项与服务"
         case "browser", "browsers":
-            return "浏览器缓存"
-        case "dev", "developer", "xcode", "toolchains", "开发工具":
-            return "开发工具产物"
+            return "App 缓存与日志"
+        case "dev", "developer", "xcode", "toolchains":
+            return "开发工具"
         case "user_essentials", "essentials", "用户文件":
-            return "用户常规缓存"
+            return "App 缓存与日志"
         case "orphans", "leftovers", "remnants", "应用残留":
-            return "应用残留"
+            return "孤立应用残留"
         case "system", "系统":
-            return "系统与核心资料"
+            return "系统数据"
         case "trash":
             return "废纸篓"
         default:
@@ -426,22 +556,161 @@ enum JingFormat {
     }
 
     static func groupSubtitle(for title: String, policy: CleanGroupPolicy) -> String {
-        switch policy {
-        case .recommended:
-            return "崩溃回执与滚动运行日志，仅此分类默认勾选"
-        case .blocked:
-            return "涉及正式归档、保护路径或系统受限目录，仅只读展示"
-        case .review:
-            switch title {
-            case "应用缓存":
-                return "可由应用自动重建，建议按需复核"
-            case "开发工具产物":
-                return "本地构建中间缓存，清理后首次编译会重新生成"
-            case "浏览器缓存":
-                return "着色器与离线静态资源缓存，不含书签与密码"
-            default:
-                return "按需逐项复核后再决定是否移入废纸篓"
+        switch title {
+        case "App 缓存与日志":
+            return "应用与浏览器的缓存及旧日志，清理后保留登录状态"
+        case "通讯工具":
+            return "聊天应用的图片与临时缓存，清理后旧文件需重新加载"
+        case "开发工具":
+            return "Xcode、包管理与构建缓存，下次编译会自动重建"
+        case "AI 工具":
+            return "AI 客户端与本地工具缓存，不影响对话与模型"
+        case "安装包":
+            return "已下载的安装包与磁盘映像，默认未选，确认后永久删除"
+        case "孤立应用残留":
+            return "已卸载应用遗留的配置与缓存，默认未选"
+        case "废纸篓":
+            return "废纸篓内的全部文件，清理后无法找回"
+        case "系统数据":
+            return "系统级缓存、诊断日志与更新残留"
+        case "大文件与项目产物":
+            return "仅展示空间占用，需前往对应目录自行处理"
+        default:
+            switch policy {
+            case .recommended:
+                return "可重建的缓存与日志"
+            case .blocked:
+                return "受保护项目，仅展示"
+            case .review:
+                return "按需勾选后清理"
             }
+        }
+    }
+
+    // MARK: Friendly Clean Titles (presentation only — never alters paths or Mole decisions)
+
+    private static let genericCacheLeaves: Set<String> = [
+        "cache", "caches", "default", "code cache", "gpucache", "shadercache", "dawncache"
+    ]
+
+    /// Structural path components that say nothing about which app owns a cache.
+    private static let structuralComponents: Set<String> = [
+        "library", "caches", "cache", "data", "containers", "group containers", "application support",
+        "default", "user data", "chromium", "versions", "current", "contents", "frameworks",
+        "resources", "tmp", "temp", "logs", "crx_cache", "code cache", "gpucache", "shadercache", "dawncache"
+    ]
+
+    private static func isHexHashLike(_ text: String, minimumLength: Int) -> Bool {
+        guard text.count >= minimumLength else { return false }
+        return text.allSatisfy { $0.isHexDigit }
+    }
+
+    private static func isUUIDLike(_ text: String) -> Bool {
+        UUID(uuidString: text) != nil
+    }
+
+    private static func prettyComponent(_ raw: String) -> String {
+        var name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.hasPrefix("@") { name.removeFirst() }
+        for suffix in [".app", ".framework", ".ShipIt", "-updater"] where name.hasSuffix(suffix) {
+            name = String(name.dropLast(suffix.count))
+        }
+        return name.isEmpty ? raw : name
+    }
+
+    /// Nearest ancestor component (excluding the leaf) that actually names something.
+    private static func meaningfulAncestor(of path: String) -> String? {
+        let components = path.split(separator: "/").map(String.init)
+        guard components.count > 1 else { return nil }
+        for component in components.dropLast().reversed() {
+            let lowered = component.lowercased()
+            if structuralComponents.contains(lowered) { continue }
+            if isHexHashLike(component, minimumLength: 16) || isUUIDLike(component) { continue }
+            if component.first?.isNumber == true { continue }
+            if NSHomeDirectory().hasSuffix("/" + component) { return nil }
+            return prettyComponent(component)
+        }
+        return nil
+    }
+
+    static func friendlyCleanTitle(for row: JingRow) -> String {
+        let base = displayTitle(for: row)
+        if row.reason == "installer" || row.group == "安装包" { return base }
+        let path = row.path
+        let leaf = (path as NSString).lastPathComponent
+        let parentPath = (path as NSString).deletingLastPathComponent
+        let parent = (parentPath as NSString).lastPathComponent
+        if row.reason == "purge" {
+            return "\(parent) · \(leaf)"
+        }
+        // Only reword raw leaf names; titles Mole already humanized stay untouched.
+        guard !leaf.isEmpty, base == leaf else { return base }
+
+        let loweredLeaf = leaf.lowercased()
+
+        // GoogleUpdater component cache: crx_cache/<long hex hash>
+        if path.contains("/GoogleUpdater/crx_cache/"), isHexHashLike(leaf, minimumLength: 20) {
+            return "GoogleUpdater 更新缓存"
+        }
+
+        // Superseded framework version inside an app bundle: X.app/Contents/Frameworks/…/Versions/<n>
+        if path.contains(".app/Contents/Frameworks/"), path.contains("/Versions/"), leaf.first?.isNumber == true,
+           let appComponent = path.split(separator: "/").first(where: { $0.hasSuffix(".app") }) {
+            return "\(prettyComponent(String(appComponent))) 旧版本 (\(leaf))"
+        }
+
+        // Electron / Sparkle updater payloads.
+        if parent.hasSuffix("-updater") && (loweredLeaf == "pending" || loweredLeaf == "update.zip" || loweredLeaf.hasSuffix(".zip")) {
+            return "更新安装包残留"
+        }
+        if leaf.hasSuffix("-updater") || leaf.hasSuffix(".ShipIt") {
+            return "\(prettyComponent(leaf)) 更新缓存"
+        }
+        if loweredLeaf == "pending" || loweredLeaf == "update.zip" {
+            let owner = path.split(separator: "/").last(where: { $0.hasSuffix("-updater") }).map(String.init) ?? parent
+            return "\(prettyComponent(owner)) 更新缓存"
+        }
+        if path.contains("-updater/"),
+           let owner = path.split(separator: "/").last(where: { $0.hasSuffix("-updater") }) {
+            return "\(prettyComponent(String(owner))) 更新缓存"
+        }
+
+        // Generic Chromium / container cache leaves: name them after their owner.
+        if genericCacheLeaves.contains(loweredLeaf), let owner = meaningfulAncestor(of: path) {
+            if loweredLeaf == "cache" || loweredLeaf == "caches" || loweredLeaf == "default" {
+                return "\(owner) 缓存"
+            }
+            return "\(owner) \(leaf)"
+        }
+
+        // Opaque hash / UUID leaves.
+        if isHexHashLike(leaf, minimumLength: 32) || isUUIDLike(leaf), let owner = meaningfulAncestor(of: path) {
+            return "\(owner) 缓存"
+        }
+
+        return base
+    }
+
+    static func requiresAdmin(_ row: JingRow) -> Bool {
+        let lowered = row.reason.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch lowered {
+        case "system", "adminrequired", "admin_required", "admin", "root":
+            return true
+        default:
+            return false
+        }
+    }
+
+    static func isPersonalDataRow(_ row: JingRow) -> Bool {
+        if requiresAdmin(row) || row.group == "辅助程序" {
+            return false
+        }
+        let lowered = row.reason.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch lowered {
+        case "个人数据", "personaldata", "personal_data":
+            return true
+        default:
+            return !row.blocked && !row.recommended
         }
     }
 
@@ -449,54 +718,172 @@ enum JingFormat {
         let trimmed = row.reason.trimmingCharacters(in: .whitespacesAndNewlines)
         switch trimmed.lowercased() {
         case "log", "logs":
-            return "滚动运行日志 · 可安全重建"
+            return "应用日志，清理后会自动重建"
         case "cache", "caches":
-            return "可重建缓存 · 建议按需复核"
+            return row.recommended ? "可重建缓存 · 默认勾选" : "可重建缓存 · 按需复核"
+        case "trash":
+            return "废纸篓项目 · 默认不勾选，确认后将永久删除"
+        case "leftover", "leftovers", "orphan", "orphans":
+            return "孤立应用残留 · 默认不勾选，请按需复核"
         case "protected", "whitelist", "whitelisted":
             return "硬保护路径 · 仅只读展示"
         case "previewonly", "preview_only":
             return "仅只读预览 · 不在直接清理范围内"
+        case "officialuninstaller", "official_uninstaller":
+            return "需使用官方专用卸载器，不支持直接移入废纸篓"
+        case "manualremoval", "manual_removal":
+            return "此安装位置受限或需手动卸载，不支持直接移入废纸篓"
+        case "permissiondenied", "permission_denied", "eacces", "eperm", "denied":
+            return "系统隐私权限拒绝访问，请确认完全磁盘访问或访达权限后重试"
+        case "system":
+            return row.blocked ? "系统受限项 · 仅只读预览" : "系统缓存与日志 · 需管理员权限"
         case "adminrequired", "admin_required", "admin", "root":
-            return "需管理员权限 · 图形端不主动提权"
+            return row.blocked ? "需管理员权限 · 仅只读展示" : "需管理员权限"
         case "running", "in_use", "inuse", "active":
-            return "正在运行 · 退出后可移入废纸篓"
+            return "正在运行 · 退出后可清理"
         case "manualreview", "manual_review", "review":
             return "按需复核 · 默认不勾选"
         case "personaldata", "personal_data", "个人数据":
-            return "个人资料 · 需手动复核"
+            return "个人资料 · 默认勾选移入废纸篓，取消勾选则保留"
         case "shareddatakept", "shared_data_kept", "保留共享数据":
             return "多副本或共享资料 · 默认保留"
+        case "homebrew":
+            return "由 Homebrew 管理 · 卸载时调用 brew uninstall --cask"
         case "recommended", "disposable", "immediate":
             return row.recommended ? "安全可重建残留 · 默认勾选" : "按需复核"
         case "":
-            return row.blocked ? "受保护项 · 仅只读展示" : (row.recommended ? "低风险可重建项" : "建议按需复核")
+            return row.blocked ? "受保护项 · 仅只读展示" : (row.recommended ? "可重建缓存或日志" : "建议按需复核")
         default:
             return trimmed
         }
+    }
+
+    /// Concise status badge for a blocked row so distinct block reasons (e.g. stale identity, permission) are never flattened into "受保护".
+    static func blockedMicroStatus(for row: JingRow, isUserProtected: Bool) -> (label: String, isWarning: Bool) {
+        let trimmed = row.reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lowered = trimmed.lowercased()
+        if lowered == "running" {
+            return ("使用中", true)
+        }
+        if isUserProtected || trimmed == "已加入保护清单" {
+            return ("已保留", false)
+        }
+        if trimmed.contains("身份已变化") {
+            return ("需重新扫描", true)
+        }
+        if lowered == "permissiondenied" || lowered == "permission_denied" {
+            return ("无访问权限", true)
+        }
+        if lowered == "previewonly" || lowered == "preview_only" {
+            return ("仅展示", false)
+        }
+        if lowered == "manualreview" || lowered == "manual_review" || lowered == "manualremoval" {
+            return ("需手动处理", false)
+        }
+        if lowered == "officialuninstaller" {
+            return ("需官方卸载", false)
+        }
+        if trimmed == "共享数据" {
+            return ("共享数据", false)
+        }
+        if trimmed == "关联路径已保护" {
+            return ("关联路径已保护", false)
+        }
+        if trimmed == "已在废纸篓，保留本体" {
+            return ("已在废纸篓", false)
+        }
+        return ("受保护", false)
+    }
+
+    /// Actionable third-line hint shown only on blocked rows where the user needs to know why or how to recover.
+    static func blockedActionableHint(for row: JingRow, isUserProtected: Bool) -> (text: String, isWarning: Bool)? {
+        guard row.blocked else { return nil }
+        let trimmed = row.reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lowered = trimmed.lowercased()
+        if isUserProtected || trimmed == "已加入保护清单" || trimmed == "已在废纸篓，保留本体" {
+            return nil
+        }
+        if trimmed.contains("身份已变化") {
+            return ("文件自扫描后已变动，请重新扫描后再勾选", true)
+        }
+        if lowered == "running" {
+            if let app = row.blockingAppName, !app.isEmpty {
+                return ("退出 \(app) 后重新扫描即可清理", true)
+            }
+            return ("对应应用正在使用，退出后重新扫描即可清理", true)
+        }
+        if lowered == "permissiondenied" || lowered == "permission_denied" {
+            return ("权限不足，可在设置中开启完全磁盘访问后重扫", true)
+        }
+        if lowered == "previewonly" || lowered == "preview_only" {
+            return ("需前往对应目录手动处理", false)
+        }
+        if lowered == "manualreview" || lowered == "manual_review" || lowered == "manualremoval" {
+            return ("不在自动清理范围内，请前往访达手动处理", false)
+        }
+        if lowered == "officialuninstaller" {
+            return ("请使用该应用自带卸载器移除", false)
+        }
+        if trimmed == "关联路径已保护" {
+            return ("受上级目录或保留规则保护", false)
+        }
+        if trimmed == "共享数据" {
+            return ("与其他已安装副本共用，已自动保护", false)
+        }
+        if trimmed.isEmpty || lowered == "protected" || lowered == "whitelist" || lowered == "whitelisted" || lowered == "blocked" {
+            return nil
+        }
+        return (trimmed, false)
     }
 
     static func resultReason(_ raw: String, category: ReceiptCategory) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             switch category {
+            case .deleted: return "已永久删除"
+            case .uninstalled: return "已通过 Homebrew 卸载"
             case .trashed: return "已移入废纸篓"
             case .skipped: return "已按安全规则跳过"
-            case .failed: return "未能完成移入操作"
+            case .failed: return "未能完成移除操作"
             }
         }
         switch trimmed.lowercased() {
-        case "ok", "done", "success", "trashed", "removed", "deleted":
+        case "brewuninstalled":
+            return "已通过 Homebrew 卸载（brew uninstall --cask）"
+        case "brewneedsadmin":
+            return "此 Homebrew 应用卸载需要管理员密码，请在终端执行 brew uninstall --cask"
+        case "brewtimeout":
+            return category == .skipped
+                ? "因 Homebrew 卸载超时，已保留关联文件"
+                : "Homebrew 卸载超时，未执行手动删除，请在终端检查 brew 状态"
+        case "brewfailed":
+            return category == .skipped
+                ? "因 Homebrew 卸载未成功，已保留关联文件"
+                : "Homebrew 卸载失败，应用仍由 Homebrew 管理，未手动移入废纸篓"
+        case "brewstateunknown":
+            return category == .skipped
+                ? "因无法确认 Homebrew 状态，已保留关联文件"
+                : "Homebrew 卸载失败且无法确认包状态，已保留应用"
+        case "deleted":
+            return "已永久删除"
+        case "trashed":
             return "已移入废纸篓"
+        case "ok", "done", "success", "removed":
+            return category == .deleted ? "已永久删除" : "已移入废纸篓"
         case "covered":
-            return "已随上级目录一并移入废纸篓"
+            return category == .deleted ? "已随上级目录一并永久删除" : "已随上级目录一并移入废纸篓"
         case "duplicate", "duplicates":
             return "重复目标路径，已合并跳过"
-        case "permission", "permission_denied", "permissiondenied", "eacces", "eperm", "denied", "adminrequired", "admin_required":
-            return category == .skipped
-                ? "缺少访问或管理权限，已安全跳过"
-                : "权限不足，请检查完全磁盘访问或应用管理权限"
+        case "permissiondenied", "permission_denied", "eacces", "eperm", "denied":
+            return "系统隐私权限拒绝访问，请确认完全磁盘访问或访达权限后重试"
+        case "authcancelled", "auth_cancelled":
+            return "已取消管理员授权"
+        case "adminrequired", "admin_required", "permission":
+            return "归系统或其他用户所有或父目录不可写，需管理员权限，已保留"
         case "trashunavailable", "trash_unavailable":
             return "无法访问废纸篓，请检查磁盘与废纸篓权限"
+        case "delete_failed", "deletefailed":
+            return "永久删除失败"
         case "running", "busy", "in_use", "live-cache":
             return category == .skipped
                 ? "应用或缓存正在使用中，已跳过"
@@ -506,15 +893,19 @@ enum JingFormat {
         case "shared", "shared-owner", "owner-unknown":
             return "多应用或多副本共享数据，已保留"
         case "changed", "identity_changed", "mismatch":
-            return "文件身份在扫描后已变化，需重新扫描"
+            return "扫描后仍有程序在写入，为安全起见已保留"
         case "not_found", "missing", "enoent":
             return "原路径已不存在"
-        case "unsupported", "manualremoval", "homebrew":
+        case "officialuninstaller", "official_uninstaller":
+            return "需使用官方专用卸载器，不支持直接移入废纸篓"
+        case "manualremoval", "manual_removal":
+            return "此安装位置受限或需手动卸载，不支持直接移入废纸篓"
+        case "unsupported", "homebrew":
             return "需专用卸载器或包管理器处理，不支持直接移入废纸篓"
         case "unselected_child", "partial":
             return "包含未勾选或受保护子项，已跳过父目录"
         case "error", "failed", "timeout":
-            return "移入废纸篓失败"
+            return "移除失败"
         default:
             return trimmed
         }
@@ -530,20 +921,30 @@ enum JingFormat {
         return output
     }
 
+    /// Ancestors of `path` (excluding itself), nearest first. "/a/b/c" → "/a/b", "/a", "/".
+    static func ancestors(of path: String) -> [String] {
+        var output: [String] = []
+        var current = Substring(path)
+        while let slash = current.lastIndex(of: "/") {
+            if slash == current.startIndex {
+                if current.count > 1 { output.append("/") }
+                break
+            }
+            current = current[..<slash]
+            output.append(String(current))
+        }
+        return output
+    }
+
+    /// Drops paths already covered by a selected ancestor. O(n · depth) via ancestor lookups.
     static func filterUncoveredPaths(_ paths: Set<String>) -> Set<String> {
         guard paths.count > 1 else { return paths }
-        let sorted = paths.sorted { $0.count < $1.count }
-        var kept: [String] = []
-        kept.reserveCapacity(sorted.count)
-        for candidate in sorted {
-            let covered = kept.contains { parent in
-                candidate.hasPrefix(parent == "/" ? "/" : parent + "/")
-            }
-            if !covered {
-                kept.append(candidate)
-            }
+        var kept = Set<String>()
+        kept.reserveCapacity(paths.count)
+        for candidate in paths where !ancestors(of: candidate).contains(where: paths.contains) {
+            kept.insert(candidate)
         }
-        return Set(kept)
+        return kept
     }
 
     static func isManualReviewPersonalData(_ row: JingRow) -> Bool {
@@ -551,7 +952,6 @@ enum JingFormat {
         let lowered = row.reason.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         switch lowered {
         case "个人数据", "personaldata", "personal_data",
-             "保留共享数据", "shareddatakept", "shared_data_kept",
              "manualreview", "manual_review", "review", "建议复核", "需手动复核":
             return true
         default:
@@ -560,27 +960,24 @@ enum JingFormat {
     }
 
     static func safeRecommendedBatch(_ rows: [JingRow]) -> [JingRow] {
-        let candidates = rows.filter { row in
-            guard !row.blocked, !isManualReviewPersonalData(row) else { return false }
-            let prefix = row.path == "/" ? "/" : row.path + "/"
-            return !rows.contains { child in
-                guard child.path != row.path, child.path.hasPrefix(prefix) else { return false }
-                return child.blocked || isManualReviewPersonalData(child)
+        safeBatch(rows) { $0.blocked || !$0.recommended }
+    }
+
+    /// Rows that are themselves acceptable and have no offending descendant. O(n · depth).
+    private static func safeBatch(_ rows: [JingRow], offending: (JingRow) -> Bool) -> [JingRow] {
+        var taintedAncestors = Set<String>()
+        for row in rows where offending(row) {
+            for ancestor in ancestors(of: row.path) {
+                if !taintedAncestors.insert(ancestor).inserted { break }
             }
         }
-        return candidates.sorted { $0.path.count < $1.path.count }
+        return rows
+            .filter { !offending($0) && !taintedAncestors.contains($0.path) }
+            .sorted { $0.path.count < $1.path.count }
     }
 
     static func safeSelectableBatch(_ rows: [JingRow]) -> [JingRow] {
-        let candidates = rows.filter { row in
-            guard !row.blocked else { return false }
-            let prefix = row.path == "/" ? "/" : row.path + "/"
-            return !rows.contains { child in
-                guard child.path != row.path, child.path.hasPrefix(prefix) else { return false }
-                return child.blocked
-            }
-        }
-        return candidates.sorted { $0.path.count < $1.path.count }
+        safeBatch(rows) { $0.blocked }
     }
 
     static func cleanOverview(rows: [JingRow]) -> CleanScanOverview {
@@ -598,7 +995,7 @@ enum JingFormat {
         for row in reclaimable where uncoveredReclaimable.contains(row.path) {
             if let b = row.bytes {
                 totalBytes = Int64.max - totalBytes >= b ? totalBytes + b : Int64.max
-                if row.recommended && !isManualReviewPersonalData(row) {
+                if row.recommended {
                     recBytes = Int64.max - recBytes >= b ? recBytes + b : Int64.max
                 } else {
                     revBytes = Int64.max - revBytes >= b ? revBytes + b : Int64.max
@@ -609,7 +1006,14 @@ enum JingFormat {
         }
 
         var protBytes: Int64 = 0
+        var runningLockedCount = 0
+        var runningLockedBytes: Int64 = 0
         for row in blocked where uncoveredBlocked.contains(row.path) {
+            if row.isRunningLocked {
+                runningLockedCount += 1
+                let bytes = row.bytes ?? 0
+                runningLockedBytes += min(bytes, Int64.max - runningLockedBytes)
+            }
             if let b = row.bytes {
                 protBytes = Int64.max - protBytes >= b ? protBytes + b : Int64.max
             }
@@ -619,6 +1023,8 @@ enum JingFormat {
         return CleanScanOverview(
             reclaimableCount: uncoveredReclaimable.count,
             reclaimableBytes: totalBytes,
+            runningLockedCount: runningLockedCount,
+            runningLockedBytes: runningLockedBytes,
             recommendedBytes: recBytes,
             reviewBytes: revBytes,
             protectedBytes: protBytes,
@@ -688,11 +1094,15 @@ enum JingFormat {
         var total: Int64 = 0
         var unknown = 0
         var bundleCount = 0
+        var homebrewCount = 0
         var dataCount = 0
 
         for path in uncovered {
             if appPathsSet.contains(path) {
                 bundleCount += 1
+                if details[path]?.first?.reason == "homebrew" || rowsByPath[path]?.reason == "homebrew" {
+                    homebrewCount += 1
+                }
             } else {
                 dataCount += 1
             }
@@ -732,13 +1142,14 @@ enum JingFormat {
             samplePaths: Array(orderedSamples.prefix(6)),
             affectedApps: affected,
             appBundleCount: bundleCount,
-            dataRowCount: dataCount
+            dataRowCount: dataCount,
+            homebrewBundleCount: homebrewCount
         )
     }
 
     static func groupResultsByReason(_ results: [JingResult]) -> [ReceiptReasonGroup] {
         var groups: [ReceiptReasonGroup] = []
-        for category in [ReceiptCategory.failed, .skipped, .trashed] {
+        for category in [ReceiptCategory.failed, .skipped, .deleted, .uninstalled, .trashed] {
             let matching = results.filter { ReceiptCategory.from($0) == category }
             guard !matching.isEmpty else { continue }
 
@@ -818,7 +1229,7 @@ struct JingCircleIconButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: systemImage)
-                .font(.system(size: size <= 24 ? 11 : 12, weight: .regular))
+                .font(size <= 24 ? JingType.micro : JingType.secondary)
                 .foregroundStyle(
                     JingPalette.inkSecondary(scheme)
                         .opacity(isEnabled ? (hovering ? 1.0 : 0.78) : 0.35)
@@ -850,6 +1261,8 @@ enum CheckVisualState {
 struct JingCheckButton: View {
     let state: CheckVisualState
     let accessibilityTitle: String
+    /// 16 for L1 group headers, 14.5 for L2 child rows. Hit box stays 22×22 either way.
+    var size: CGFloat = 16
     var action: () -> Void
 
     @Environment(\.colorScheme) private var scheme
@@ -864,30 +1277,33 @@ struct JingCheckButton: View {
         }
     }
 
+    private var cornerRadius: CGFloat { size >= 16 ? 5 : 4.5 }
+    private var glyphSize: CGFloat { size >= 16 ? 9.5 : 8.5 }
+
     var body: some View {
         Button(action: action) {
             ZStack {
                 switch state {
                 case .locked:
                     Image(systemName: "lock.fill")
-                        .font(.system(size: 11, weight: .regular))
+                        .font(.system(size: 10.5, weight: .regular))
                         .foregroundStyle(JingPalette.inkTertiary(scheme))
-                        .frame(width: 16, height: 16)
+                        .frame(width: size, height: size)
                 case .unchecked:
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .strokeBorder(JingPalette.hairlineStrong(scheme), lineWidth: 1.25)
-                        .background(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .fill(scheme == .dark ? Color.white.opacity(0.06) : Color.white.opacity(0.55))
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(scheme == .dark ? Color.white.opacity(0.05) : Color.white.opacity(0.5))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                                .strokeBorder(JingPalette.hairlineStrong(scheme), lineWidth: 1.15)
                         )
-                        .frame(width: 16, height: 16)
+                        .frame(width: size, height: size)
                 case .checked, .mixed:
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(JingPalette.accent(scheme))
-                        .frame(width: 16, height: 16)
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(JingPalette.inkControlFill(scheme))
+                        .frame(width: size, height: size)
                     Image(systemName: state == .checked ? "checkmark" : "minus")
-                        .font(.system(size: 9.5, weight: .medium))
-                        .foregroundStyle(.white)
+                        .font(.system(size: glyphSize, weight: .semibold))
+                        .foregroundStyle(JingPalette.inkControlForeground(scheme))
                 }
             }
             .frame(width: 22, height: 22)
@@ -900,31 +1316,45 @@ struct JingCheckButton: View {
     }
 }
 
-private struct ZenIndeterminateProgressBar: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+/// Quiet 24×24 trailing row action (保留 / 访达 / 复制). Rows reserve its slot permanently and only
+/// fade it in on hover, so hovering across a list never shifts sizes or titles horizontally.
+struct JingRowIconButton: View {
+    let systemImage: String
+    let label: String
+    var activeTint: Color? = nil
+    var visible: Bool = true
+    var action: () -> Void
+
     @Environment(\.colorScheme) private var scheme
-    @State private var travel: CGFloat = -0.35
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovering = false
+
+    private var foreground: Color {
+        if let activeTint { return activeTint }
+        return hovering && isEnabled ? JingPalette.inkPrimary(scheme) : JingPalette.inkTertiary(scheme)
+    }
 
     var body: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .leading) {
-                Capsule()
-                    .fill(JingPalette.pillFill(scheme))
-
-                Capsule()
-                    .fill(JingPalette.accent(scheme))
-                    .frame(width: geo.size.width * (reduceMotion ? 0.42 : 0.36))
-                    .offset(x: reduceMotion ? geo.size.width * 0.29 : geo.size.width * travel)
-            }
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(JingType.rowTitle)
+                .foregroundStyle(foreground)
+                .frame(width: 24, height: 24)
+                .background(
+                    Circle().fill(hovering && isEnabled ? JingPalette.rowHover(scheme) : Color.clear)
+                )
+                .contentShape(Circle())
         }
-        .frame(width: 260, height: 5)
-        .clipShape(Capsule())
-        .onAppear {
-            guard !reduceMotion else { return }
-            withAnimation(.easeInOut(duration: 1.35).repeatForever(autoreverses: true)) {
-                travel = 0.64
-            }
-        }
+        .buttonStyle(.plain)
+        .disabled(!visible)
+        .opacity(visible ? (isEnabled ? 1 : 0.4) : 0)
+        .allowsHitTesting(visible)
+        .help(label)
+        .accessibilityLabel(label)
+        .accessibilityHidden(!visible)
+        .onHover { hovering = $0 }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovering)
     }
 }
 
@@ -933,32 +1363,50 @@ private struct CapsuleSearchField: View {
     @Binding var text: String
     var focusBinding: FocusState<Bool>.Binding
     var minWidth: CGFloat? = nil
+    /// When set, Escape and the trailing ✕ (once the field is empty) collapse the field instead of only clearing it.
+    var onEscape: (() -> Void)? = nil
+    var autoFocus: Bool = false
 
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 11.5, weight: .regular))
+                .font(JingType.caption)
                 .foregroundStyle(JingPalette.inkTertiary(scheme))
 
             TextField(placeholder, text: $text)
                 .textFieldStyle(.plain)
-                .font(.system(size: 12))
+                .font(JingType.secondary)
                 .foregroundStyle(JingPalette.inkPrimary(scheme))
                 .focused(focusBinding)
                 .frame(minWidth: minWidth)
+                .onExitCommand {
+                    if let onEscape {
+                        onEscape()
+                    } else {
+                        text = ""
+                    }
+                }
 
-            if !text.isEmpty {
+            if !text.isEmpty || onEscape != nil {
                 Button {
-                    text = ""
+                    if !text.isEmpty {
+                        text = ""
+                        focusBinding.wrappedValue = true
+                    } else {
+                        onEscape?()
+                    }
                 } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 11.5))
+                    Image(systemName: text.isEmpty ? "xmark" : "xmark.circle.fill")
+                        .font(.system(size: text.isEmpty ? 9.5 : 11.5, weight: text.isEmpty ? .medium : .regular))
                         .foregroundStyle(JingPalette.inkTertiary(scheme))
+                        .frame(width: 14, height: 14)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("清空搜索")
+                .help(text.isEmpty ? "收起筛选" : "清空")
+                .accessibilityLabel(text.isEmpty ? "收起筛选" : "清空搜索")
             }
         }
         .padding(.horizontal, 10)
@@ -966,22 +1414,24 @@ private struct CapsuleSearchField: View {
         .background(
             Capsule()
                 .fill(focusBinding.wrappedValue
-                    ? (scheme == .dark ? Color.white.opacity(0.14) : Color.white.opacity(0.86))
+                    ? (scheme == .dark ? Color.white.opacity(0.12) : Color.white.opacity(0.86))
                     : JingPalette.pillFill(scheme))
                 .overlay(
                     Capsule()
                         .strokeBorder(
                             focusBinding.wrappedValue
-                                ? JingPalette.accentBorder(scheme)
+                                ? JingPalette.inkFocusBorder(scheme)
                                 : JingPalette.pillBorder(scheme),
                             lineWidth: 1
                         )
                 )
         )
-        .background {
-            Button("") { focusBinding.wrappedValue = true }
-                .keyboardShortcut("f", modifiers: .command)
-                .hidden()
+        .onAppear {
+            guard autoFocus else { return }
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(35))
+                focusBinding.wrappedValue = true
+            }
         }
     }
 }
@@ -999,13 +1449,15 @@ struct CleanWorkspaceView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
     @FocusState private var searchFocused: Bool
+    @State private var searchExpanded = false
+    @State private var manualStorageExpanded = false
 
     private var uniqueCleanRows: [JingRow] {
-        JingFormat.uniqueRows(model.cleanRows)
+        model.cleanIndex.uniqueRows
     }
 
     private var overview: CleanScanOverview {
-        JingFormat.cleanOverview(rows: uniqueCleanRows)
+        model.cleanIndex.overview
     }
 
     private var selectionSummary: JingSelectionSummary {
@@ -1017,7 +1469,7 @@ struct CleanWorkspaceView: View {
             scanningStage
         } else if !model.cleanScanned {
             idleStage
-        } else if overview.reclaimableCount == 0 {
+        } else if overview.reclaimableCount == 0 && overview.runningLockedCount == 0 {
             spotlessStage
         } else {
             detailWorkspace
@@ -1035,15 +1487,15 @@ struct CleanWorkspaceView: View {
 
             HStack(spacing: 6) {
                 Text("拂去缓存与陈旧日志，留白磁盘空间")
-                    .font(.system(size: 14.5, weight: .regular))
+                    .font(JingType.groupTitle.weight(.regular))
                     .tracking(0.3)
                     .foregroundStyle(JingTheme.inkPrimary(scheme).opacity(0.86))
                     .lineLimit(1)
 
                 ZenBrushCitationButton(
                     permissions.fullDiskAccessGranted
-                        ? "只读扫描缓存、日志与应用残留，默认仅勾选低风险日志；确认后统一移入废纸篓，随时可原路放回。"
-                        : "只读扫描缓存、日志与应用残留，默认仅勾选低风险日志；当前尚未开启完全磁盘访问，部分受保护沙盒容器缓存将跳过。"
+                        ? "只读扫描缓存、日志、孤立残留与废纸篓，默认预选可重建项；确认后将直接删除，无法从废纸篓恢复。"
+                        : "只读扫描缓存、日志、孤立残留与废纸篓，默认预选可重建项；当前尚未开启完全磁盘访问，部分受保护沙盒容器缓存将跳过。"
                 )
             }
             .zIndex(30)
@@ -1064,19 +1516,21 @@ struct CleanWorkspaceView: View {
     // MARK: Scanning Stage
 
     private var scanningStage: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 16) {
             Spacer(minLength: 20)
 
             KaresansuiCleanHeroView(phase: .scanning)
                 .frame(width: 280, height: 168)
 
-            Text("正在审视缓存与陈旧日志…")
-                .font(.system(size: 14, weight: .regular))
+            Text(model.progress.isEmpty ? "正在轻扫缓存与旧日志…" : model.progress)
+                .font(JingType.sectionTitle.weight(.regular))
                 .tracking(0.2)
-                .foregroundStyle(JingTheme.inkSecondary(scheme))
+                .foregroundStyle(JingPalette.inkSecondary(scheme))
                 .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: 420)
 
-            ZenIndeterminateProgressBar()
+            ZenInkSweepIndicator(width: 196)
                 .padding(.vertical, 2)
 
             if !model.writing {
@@ -1084,7 +1538,7 @@ struct CleanWorkspaceView: View {
                     model.cancel()
                 }
                 .keyboardShortcut(.cancelAction)
-                .padding(.top, 2)
+                .padding(.top, 4)
             }
 
             Spacer(minLength: 24)
@@ -1097,371 +1551,487 @@ struct CleanWorkspaceView: View {
     // MARK: Spotless Stage
 
     private var spotlessStage: some View {
-        VStack(spacing: 14) {
-            Spacer(minLength: 20)
+        let manualItems = model.manualStorageItems
+        return ScrollView {
+            VStack(spacing: 14) {
+                Spacer(minLength: manualItems.isEmpty ? 96 : 32)
 
-            KaresansuiCleanHeroView(phase: .spotless)
-                .frame(width: 280, height: 168)
+                KaresansuiCleanHeroView(phase: .spotless)
+                    .frame(width: 280, height: 168)
 
-            HStack(spacing: 6) {
-                Text(
-                    permissions.fullDiskAccessGranted
-                        ? "当前洁净无尘，无需清理"
-                        : "未检出常规残留，受保护容器需开启完全磁盘访问后审视"
-                )
-                    .font(.system(size: 14.5, weight: .regular))
-                    .tracking(0.3)
-                    .foregroundStyle(JingTheme.inkPrimary(scheme).opacity(0.86))
-                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(
+                        permissions.fullDiskAccessGranted
+                            ? "当前洁净无尘，无需清理"
+                            : "未检出常规残留，受保护容器需开启完全磁盘访问后审视"
+                    )
+                        .font(JingType.groupTitle.weight(.regular))
+                        .tracking(0.3)
+                        .foregroundStyle(JingTheme.inkPrimary(scheme).opacity(0.86))
+                        .lineLimit(1)
 
-                ZenBrushCitationButton(
-                    {
-                        let base = overview.blockedCount > 0
-                            ? "未发现可清理的缓存与日志残留，另有 \(overview.blockedCount) 项核心资料处于只读保护。"
-                            : "未发现可清理的缓存与日志残留。"
-                        if permissions.fullDiskAccessGranted {
-                            return base
+                    ZenBrushCitationButton(
+                        {
+                            let base = overview.blockedCount > 0
+                                ? "未发现可清理的缓存与日志残留，另有 \(overview.blockedCount) 项核心资料处于只读保护。"
+                                : "未发现可清理的缓存与日志残留。"
+                            if permissions.fullDiskAccessGranted {
+                                return base
+                            }
+                            return base + "因尚未授权完全磁盘访问，沙盒容器与系统受保护缓存暂未纳入本次扫描。"
+                        }()
+                    )
+                }
+                .zIndex(30)
+
+                if model.busy && !model.writing {
+                    HStack(spacing: 10) {
+                        ZenInkRippleSpinner(size: 14)
+                        Text(model.progress.isEmpty ? "正在扫描系统数据…" : model.progress)
+                            .font(JingType.rowTitle)
+                            .foregroundStyle(JingPalette.inkSecondary(scheme))
+                            .lineLimit(1)
+                        JingCapsuleButton("取消", scale: .small) {
+                            model.cancel()
                         }
-                        return base + "因尚未授权完全磁盘访问，沙盒容器与系统受保护缓存暂未纳入本次扫描。"
-                    }()
-                )
-            }
-            .zIndex(30)
-
-            HStack(spacing: 10) {
-                JingCapsuleButton("重新扫描", disabled: model.busy) {
-                    model.scanClean()
-                }
-
-                if !permissions.fullDiskAccessGranted {
-                    JingCapsuleButton("开启权限", prominent: true) {
-                        model.openPermissions(.fullDiskAccess)
                     }
-                }
-            }
-            .padding(.top, 4)
+                    .padding(.top, 4)
+                } else {
+                    HStack(spacing: 10) {
+                        JingCapsuleButton("重新扫描", disabled: model.busy) {
+                            model.scanClean()
+                        }
 
-            Spacer(minLength: 24)
+                        if !model.systemCleanScanned {
+                            JingCapsuleButton("扫描系统数据", disabled: model.busy) {
+                                model.scanCleanSystem()
+                            }
+                            .help("按需扫描系统级缓存与日志，需管理员授权")
+                        }
+
+                        if !permissions.fullDiskAccessGranted {
+                            JingCapsuleButton("开启权限", prominent: true) {
+                                model.openPermissions(.fullDiskAccess)
+                            }
+                        }
+                    }
+                    .padding(.top, 4)
+                }
+
+                if !manualItems.isEmpty {
+                    manualStorageTray(manualItems)
+                        .frame(maxWidth: 880)
+                        .padding(.top, 20)
+                }
+
+                Spacer(minLength: 24)
+            }
+            .padding(.horizontal, 36)
+            .padding(.bottom, 52)
+            .frame(maxWidth: .infinity)
         }
-        .padding(.horizontal, 40)
-        .padding(.bottom, 52)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     // MARK: Clean Detail Workspace (Direct Entry)
 
+    private var trimmedQuery: String {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private var filteredSections: [CleanGroupSection] {
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let query = trimmedQuery
+        let selected = model.selected
+        guard filter != .all || !query.isEmpty else {
+            return model.cleanIndex.sections.map { $0.section(selected: selected) }
+        }
         let matching = uniqueCleanRows.filter { row in
             switch filter {
             case .all: break
             case .recommended:
-                if row.blocked || JingFormat.isManualReviewPersonalData(row) { return false }
+                if row.blocked || !row.recommended { return false }
             case .selected:
-                if row.blocked || !model.selected.contains(row.path) { return false }
+                if row.blocked || !selected.contains(row.path) { return false }
             case .blocked:
                 if !row.blocked { return false }
             }
             guard !query.isEmpty else { return true }
             let groupName = JingFormat.groupTitle(row.group)
             return row.title.localizedCaseInsensitiveContains(query)
+                || JingFormat.friendlyCleanTitle(for: row).localizedCaseInsensitiveContains(query)
                 || row.path.localizedCaseInsensitiveContains(query)
                 || groupName.localizedCaseInsensitiveContains(query)
                 || row.reason.localizedCaseInsensitiveContains(query)
         }
+        return CleanSectionBase.build(from: matching).map { $0.section(selected: selected) }
+    }
 
-        var bucketOrder: [String] = []
-        var buckets: [String: [JingRow]] = [:]
-        for row in matching {
-            let key = JingFormat.groupTitle(row.group)
-            if buckets[key] == nil {
-                bucketOrder.append(key)
-            }
-            buckets[key, default: []].append(row)
+    private var filteredManualStorageItems: [ManualStorageItem] {
+        guard filter == .all else { return [] }
+        let query = trimmedQuery
+        if query.isEmpty || "手动管理".localizedCaseInsensitiveContains(query) {
+            return model.manualStorageItems
         }
-
-        let sections: [CleanGroupSection] = bucketOrder.compactMap { key in
-            guard let rawRows = buckets[key], !rawRows.isEmpty else { return nil }
-            let sortedRows = rawRows.sorted { lhs, rhs in
-                if lhs.blocked != rhs.blocked { return !lhs.blocked }
-                let lb = lhs.bytes ?? -1
-                let rb = rhs.bytes ?? -1
-                if lb != rb { return lb > rb }
-                return lhs.path < rhs.path
-            }
-            let uncoveredAll = JingFormat.filterUncoveredPaths(Set(sortedRows.map(\.path)))
-            var totalBytes: Int64 = 0
-            var unknown = 0
-            for row in sortedRows where uncoveredAll.contains(row.path) {
-                if let b = row.bytes {
-                    totalBytes = Int64.max - totalBytes >= b ? totalBytes + b : Int64.max
-                } else {
-                    unknown += 1
-                }
-            }
-            let selectable = sortedRows.filter { !$0.blocked }
-            let safeRecommended = JingFormat.safeRecommendedBatch(sortedRows)
-            let selectedRows = selectable.filter { model.selected.contains($0.path) }
-            let uncoveredSelected = JingFormat.filterUncoveredPaths(Set(selectedRows.map(\.path)))
-            var selBytes: Int64 = 0
-            for row in selectedRows where uncoveredSelected.contains(row.path) {
-                if let b = row.bytes {
-                    selBytes = Int64.max - selBytes >= b ? selBytes + b : Int64.max
-                }
-            }
-
-            let policy: CleanGroupPolicy
-            if selectable.isEmpty {
-                policy = .blocked
-            } else if !safeRecommended.isEmpty && safeRecommended.count == selectable.count {
-                policy = .recommended
-            } else {
-                policy = .review
-            }
-
-            return CleanGroupSection(
-                id: key,
-                title: key,
-                subtitle: JingFormat.groupSubtitle(for: key, policy: policy),
-                policy: policy,
-                rows: sortedRows,
-                totalBytes: totalBytes,
-                unknownCount: unknown,
-                selectableCount: selectable.count,
-                recommendedCount: safeRecommended.count,
-                selectedCount: selectedRows.count,
-                selectedBytes: selBytes
-            )
+        return model.manualStorageItems.filter { item in
+            item.title.localizedCaseInsensitiveContains(query)
+                || item.guidance.localizedCaseInsensitiveContains(query)
+                || item.path.localizedCaseInsensitiveContains(query)
         }
+    }
 
-        return sections.sorted { lhs, rhs in
-            func rank(_ policy: CleanGroupPolicy) -> Int {
-                switch policy {
-                case .recommended: 0
-                case .review: 1
-                case .blocked: 2
-                }
-            }
-            if rank(lhs.policy) != rank(rhs.policy) {
-                return rank(lhs.policy) < rank(rhs.policy)
-            }
-            if lhs.totalBytes != rhs.totalBytes {
-                return lhs.totalBytes > rhs.totalBytes
-            }
-            return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
-        }
+    private var showsSystemDataRow: Bool {
+        guard model.cleanScanned && !model.systemCleanScanned else { return false }
+        guard filter == .all else { return false }
+        let query = trimmedQuery
+        if query.isEmpty { return true }
+        return "系统数据".localizedCaseInsensitiveContains(query)
+            || "系统缓存、诊断日志与更新残留，按需授权后扫描".localizedCaseInsensitiveContains(query)
+            || "system".localizedCaseInsensitiveContains(query)
+            || "/library".localizedCaseInsensitiveContains(query)
     }
 
     private var detailWorkspace: some View {
         let sections = filteredSections
-        let autoExpandAll = filter != .all || !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let manualItems = filteredManualStorageItems
+        let autoExpandAll = filter != .all || !trimmedQuery.isEmpty
 
         return VStack(spacing: 0) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
+                VStack(alignment: .leading, spacing: 24) {
                     cleanDetailHeader
 
-                    if sections.isEmpty {
-                        ZenTray {
-                            VStack(spacing: 10) {
-                                Text("当前筛选条件下暂无匹配条目。")
-                                    .font(.system(size: 13))
+                    if sections.isEmpty && !showsSystemDataRow && manualItems.isEmpty {
+                        ZenTray(cornerRadius: 14) {
+                            VStack(spacing: 12) {
+                                Text("没有匹配的项目")
+                                    .font(JingType.body)
                                     .foregroundStyle(JingPalette.inkSecondary(scheme))
-                                JingCapsuleButton("重置筛选") {
+                                JingCapsuleButton("清除筛选", scale: .small) {
                                     filter = .all
                                     searchText = ""
                                 }
                             }
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 28)
+                            .padding(.vertical, 32)
                             .padding(.horizontal, 20)
                         }
                     } else {
-                        LazyVStack(spacing: 14) {
-                            ForEach(sections) { section in
-                                let isExpanded = autoExpandAll || expandedGroups.contains(section.id)
-                                CleanGroupTray(
-                                    section: section,
-                                    expanded: isExpanded,
-                                    selectedPaths: model.selected,
-                                    busy: model.busy,
-                                    fullDiskAccessGranted: permissions.fullDiskAccessGranted,
-                                    isUserProtected: { model.isProtectedByUser($0) },
-                                    isKeptPersonalData: { model.isKeptPersonalData($0) },
-                                    onToggleExpand: {
-                                        runAnimated(.easeInOut(duration: 0.18), reduceMotion: reduceMotion) {
-                                            if expandedGroups.contains(section.id) {
-                                                expandedGroups.remove(section.id)
-                                            } else {
-                                                expandedGroups.insert(section.id)
+                        VStack(alignment: .leading, spacing: 8) {
+                            if !sections.isEmpty {
+                                HStack(spacing: 0) {
+                                    Spacer()
+                                    JingQuietTextButton("全选", subdued: true, disabled: model.busy) { model.selectAllClean() }
+                                    footerDot
+                                    JingQuietTextButton("全不选", subdued: true, disabled: model.busy || selectionSummary.isEmpty) { model.deselectAllClean() }
+                                    footerDot
+                                    JingQuietTextButton("推荐", subdued: true, disabled: model.busy) { model.selectOnlyRecommendedClean() }
+                                }
+                                .padding(.horizontal, 4)
+                            }
+
+                            LazyVStack(spacing: 12) {
+                                ForEach(sections) { section in
+                                    let isExpanded = autoExpandAll || expandedGroups.contains(section.id)
+                                    CleanGroupTray(
+                                        section: section,
+                                        expanded: isExpanded,
+                                        selectedPaths: model.selected,
+                                        busy: model.busy,
+                                        isUserProtected: { model.isProtectedByUser($0) },
+                                        onToggleExpand: {
+                                            // Large groups toggle instantly; animating hundreds of row insertions stalls layout.
+                                            runAnimated(.easeInOut(duration: 0.2), reduceMotion: reduceMotion || section.rows.count > 40) {
+                                                if expandedGroups.contains(section.id) {
+                                                    expandedGroups.remove(section.id)
+                                                } else {
+                                                    expandedGroups.insert(section.id)
+                                                }
                                             }
+                                        },
+                                        onToggleGroupSelect: {
+                                            toggleCleanSection(section)
+                                        },
+                                        onToggleRow: { row in
+                                            model.toggle(row)
+                                        },
+                                        onProtectRow: { row in
+                                            model.protect(row)
                                         }
-                                    },
-                                    onToggleGroupSelect: {
-                                        toggleCleanSection(section)
-                                    },
-                                    onToggleRow: { row in
-                                        model.toggle(row)
-                                    },
-                                    onProtectRow: { row in
-                                        model.protect(row)
-                                    }
-                                )
+                                    )
+                                }
+
+                                if showsSystemDataRow {
+                                    systemDataTrayRow
+                                }
+
+                                if !manualItems.isEmpty {
+                                    manualStorageTray(manualItems)
+                                }
                             }
                         }
                     }
                 }
-                .padding(.horizontal, 26)
-                .padding(.top, 10)
-                .padding(.bottom, 24)
+                .frame(maxWidth: 880, alignment: .leading)
+                .padding(.horizontal, 36)
+                .padding(.top, 18)
+                .padding(.bottom, 32)
+                .frame(maxWidth: .infinity, alignment: .center)
             }
 
             cleanStickyFooter
         }
         .padding(.top, 16)
+        .onReceive(NotificationCenter.default.publisher(for: .jingTriggerSearch)) { _ in
+            runAnimated(.easeOut(duration: 0.18), reduceMotion: reduceMotion) {
+                searchExpanded = true
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(35))
+                searchFocused = true
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .jingTriggerRescan)) { _ in
+            guard !model.busy else { return }
+            model.scanClean()
+        }
+    }
+
+    // MARK: Header (headline · one quiet meta line · collapsible search + rescan)
+
+    private var cleanMetaLine: String {
+        let selectedBytes = selectionSummary.knownBytes
+        var parts: [String] = []
+        if selectedBytes > 0 {
+            parts.append("已选 \(JingFormat.bytes(selectedBytes))")
+            if let available = model.availableDiskBytes {
+                parts.append("清理后可用 \(JingFormat.bytes(available + selectedBytes))")
+            }
+            parts.append("确认后直接删除")
+        } else {
+            parts.append("勾选所需项目后清理")
+            if let available = model.availableDiskBytes {
+                parts.append("当前磁盘可用 \(JingFormat.bytes(available))")
+            }
+        }
+        let apps = model.runningBlockingApps
+        if !apps.isEmpty {
+            let names = apps.prefix(3).joined(separator: "、")
+            parts.append(apps.count <= 2 ? "\(names) 占用缓存" : "\(names) 等 \(apps.count) 个应用占用缓存")
+        }
+        return parts.joined(separator: " · ")
     }
 
     private var cleanDetailHeader: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            Text("可拂去 \(JingFormat.bytes(overview.reclaimableBytes))")
-                .font(.system(size: 28, weight: .medium))
-                .foregroundStyle(JingPalette.inkPrimary(scheme))
-                .monospacedDigit()
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("可清理 \(JingFormat.bytes(overview.reclaimableBytes))")
+                    .font(JingType.display)
+                    .foregroundStyle(JingPalette.inkPrimary(scheme))
+                    .monospacedDigit()
 
-            Text(cleanSublineText)
-                .font(.system(size: 13))
-                .foregroundStyle(JingPalette.inkSecondary(scheme))
-                .monospacedDigit()
-
-            proportionBar
-            proportionLegend
-
-            HStack(spacing: 10) {
-                JingSegmentedPicker(
-                    selection: $filter,
-                    options: CleanRowFilter.allCases.map { ($0, $0.rawValue) }
-                )
-
-                Spacer(minLength: 8)
-
-                CapsuleSearchField(
-                    placeholder: "筛选名称或路径...",
-                    text: $searchText,
-                    focusBinding: $searchFocused,
-                    minWidth: 140
-                )
-                .frame(maxWidth: 190)
-
-                JingCapsuleButton("仅选推荐", disabled: model.busy) {
-                    model.selectOnlyRecommendedClean()
-                }
-
-                JingCapsuleButton("重新扫描", disabled: model.busy) {
-                    model.scanClean()
-                }
-                .keyboardShortcut("r", modifiers: .command)
-            }
-            .padding(.top, 2)
-        }
-    }
-
-    private var cleanSublineText: String {
-        var base = "默认仅勾选低风险日志 · 已选 \(JingFormat.bytes(selectionSummary.knownBytes))（\(selectionSummary.count) 项）"
-        if overview.blockedCount > 0 {
-            base += " · 只读保护 \(overview.blockedCount) 项"
-        }
-        return base
-    }
-
-    private var proportionBar: some View {
-        let total = max(1, overview.recommendedBytes + overview.reviewBytes + overview.protectedBytes)
-        let recFrac = overview.recommendedBytes > 0 ? max(0.02, Double(overview.recommendedBytes) / Double(total)) : 0
-        let revFrac = overview.reviewBytes > 0 ? max(0.02, Double(overview.reviewBytes) / Double(total)) : 0
-        let protFrac = overview.protectedBytes > 0 ? max(0.02, Double(overview.protectedBytes) / Double(total)) : 0
-        let norm = max(1.0, recFrac + revFrac + protFrac)
-
-        return GeometryReader { geo in
-            let w = geo.size.width
-            HStack(spacing: 2) {
-                if recFrac > 0 {
-                    Capsule()
-                        .fill(JingPalette.accent(scheme))
-                        .frame(width: max(4, w * (recFrac / norm)))
-                }
-                if revFrac > 0 {
-                    Capsule()
-                        .fill(JingPalette.reviewBar(scheme))
-                        .frame(width: max(4, w * (revFrac / norm)))
-                }
-                if protFrac > 0 {
-                    Capsule()
-                        .fill(JingPalette.protectedBar(scheme))
-                        .frame(width: max(4, w * (protFrac / norm)))
-                }
-                Spacer(minLength: 0)
-            }
-        }
-        .frame(height: 5)
-        .background(Capsule().fill(JingPalette.pillFill(scheme)))
-        .clipShape(Capsule())
-    }
-
-    private var proportionLegend: some View {
-        HStack(spacing: 16) {
-            legendItem(color: JingPalette.accent(scheme), title: "推荐日志", bytes: overview.recommendedBytes)
-            legendItem(color: JingPalette.reviewBar(scheme), title: "按需复核", bytes: overview.reviewBytes)
-            legendItem(color: JingPalette.protectedBar(scheme), title: "只读保护", bytes: overview.protectedBytes)
-        }
-        .font(.system(size: 11.5))
-        .foregroundStyle(JingPalette.inkTertiary(scheme))
-        .monospacedDigit()
-    }
-
-    private func legendItem(color: Color, title: String, bytes: Int64) -> some View {
-        HStack(spacing: 6) {
-            Circle()
-                .fill(color)
-                .frame(width: 7, height: 7)
-            Text("\(title) \(JingFormat.bytes(bytes))")
-        }
-    }
-
-    private var cleanStickyFooter: some View {
-        HStack(spacing: 14) {
-            if selectionSummary.isEmpty {
-                Text("未选择清理条目")
-                    .font(.system(size: 12))
+                Text(cleanMetaLine)
+                    .font(JingType.rowTitle)
                     .foregroundStyle(JingPalette.inkSecondary(scheme))
+                    .monospacedDigit()
                     .lineLimit(1)
-            } else {
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Text(JingFormat.bytes(selectionSummary.knownBytes))
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(JingPalette.inkPrimary(scheme))
-                        .monospacedDigit()
-
-                    Text("已选 \(selectionSummary.count) 项")
-                        .font(.system(size: 12))
-                        .foregroundStyle(JingPalette.inkSecondary(scheme))
-                        .monospacedDigit()
-                        .lineLimit(1)
-                }
+                    .truncationMode(.tail)
             }
 
             Spacer(minLength: 12)
 
-            JingDestructiveHoverButton("移入废纸篓", disabled: selectionSummary.isEmpty || model.busy) {
+            HStack(spacing: 8) {
+                if searchExpanded || !searchText.isEmpty {
+                    CapsuleSearchField(
+                        placeholder: "筛选名称或路径…",
+                        text: $searchText,
+                        focusBinding: $searchFocused,
+                        onEscape: { collapseSearch() },
+                        autoFocus: searchExpanded && searchText.isEmpty
+                    )
+                    .frame(width: 200)
+                    .transition(.opacity.combined(with: .move(edge: .trailing)))
+                } else {
+                    JingCircleIconButton(systemImage: "magnifyingglass", label: "筛选 (⌘F)", size: 28) {
+                        runAnimated(.easeOut(duration: 0.18), reduceMotion: reduceMotion) {
+                            searchExpanded = true
+                        }
+                    }
+                    .transition(.opacity)
+                }
+
+                JingCircleIconButton(systemImage: "arrow.clockwise", label: "重新扫描 (⌘R)", size: 28) {
+                    model.scanClean()
+                }
+                .disabled(model.busy)
+            }
+        }
+        .onChange(of: searchFocused) { _, focused in
+            if !focused && searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                collapseSearch()
+            }
+        }
+    }
+
+    private func collapseSearch() {
+        runAnimated(.easeOut(duration: 0.18), reduceMotion: reduceMotion) {
+            searchText = ""
+            searchFocused = false
+            searchExpanded = false
+        }
+    }
+
+    // MARK: System Data (unscanned) — sits in the group list as a sibling tray
+
+    private func manualStorageTray(_ items: [ManualStorageItem]) -> some View {
+        let searching = !trimmedQuery.isEmpty
+        let expanded = searching || manualStorageExpanded
+        let totalManualBytes = items.reduce(Int64.zero) { $0 + $1.bytes }
+        let hasPartial = items.contains(where: \.isPartial)
+
+        return ZenTray(padding: 0, cornerRadius: 14) {
+            VStack(spacing: 0) {
+                Button {
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                        manualStorageExpanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "tray")
+                            .font(.system(size: 14))
+                            .foregroundStyle(JingPalette.inkTertiary(scheme))
+                            .frame(width: 18, height: 18)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("手动管理")
+                                .font(JingType.groupTitle)
+                                .foregroundStyle(JingPalette.inkPrimary(scheme))
+                            Text("仅统计大体积空间占用，Jing 不会自动清理，可直达访达或系统设置处理")
+                                .font(JingType.secondary)
+                                .foregroundStyle(JingPalette.inkTertiary(scheme))
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 8)
+                        Text(JingFormat.bytes(totalManualBytes) + (hasPartial ? "+" : ""))
+                            .font(JingType.secondary)
+                            .monospacedDigit()
+                            .foregroundStyle(JingPalette.inkSecondary(scheme))
+                            .fixedSize()
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(JingPalette.inkTertiary(scheme))
+                            .rotationEffect(.degrees(expanded ? 90 : 0))
+                            .frame(width: 14)
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 15)
+                    .frame(minHeight: 62)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(searching)
+
+                if expanded {
+                    LazyVStack(spacing: 2) {
+                        ForEach(items) { item in
+                            ManualStorageRow(model: model, item: item)
+                        }
+                    }
+                    .padding(.top, 2)
+                    .padding(.bottom, 10)
+                }
+            }
+        }
+    }
+
+    private var systemDataTrayRow: some View {
+        ZenTray(padding: 0, cornerRadius: 14) {
+            HStack(spacing: 12) {
+                Image(systemName: "lock.shield")
+                    .font(.system(size: 14, weight: .regular))
+                    .foregroundStyle(JingPalette.inkTertiary(scheme))
+                    .frame(width: 22, height: 22)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("系统数据")
+                        .font(JingType.groupTitle)
+                        .foregroundStyle(JingPalette.inkPrimary(scheme))
+                    Text("系统缓存、诊断日志与更新残留，按需授权后扫描")
+                        .font(JingType.secondary)
+                        .foregroundStyle(JingPalette.inkTertiary(scheme))
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 8)
+
+                if model.busy && !model.writing {
+                    HStack(spacing: 8) {
+                        ZenInkRippleSpinner(size: 14)
+                        Text("正在扫描…")
+                            .font(JingType.secondary)
+                            .foregroundStyle(JingPalette.inkSecondary(scheme))
+                        JingCapsuleButton("取消", scale: .small) {
+                            model.cancel()
+                        }
+                    }
+                } else {
+                    JingCapsuleButton("扫描系统数据", scale: .small, disabled: model.busy) {
+                        model.scanCleanSystem()
+                    }
+                    .help("需管理员授权，仅在扫描与清理时临时请求")
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 15)
+            .frame(minHeight: 62)
+        }
+    }
+
+    // MARK: Sticky Footer
+
+    private var cleanApplyButtonTitle: String {
+        if selectionSummary.isEmpty {
+            return "永久删除"
+        }
+        if selectionSummary.knownBytes == 0 && selectionSummary.unknownCount > 0 {
+            return "永久删除（\(selectionSummary.count) 项）"
+        }
+        return "永久删除 \(JingFormat.bytes(selectionSummary.knownBytes))"
+    }
+
+    private var footerDot: some View {
+        Text("·")
+            .font(JingType.secondary)
+            .foregroundStyle(JingPalette.inkTertiary(scheme).opacity(0.7))
+    }
+
+    private var cleanStickyFooter: some View {
+        HStack(spacing: 14) {
+            if !selectionSummary.isEmpty {
+                Text("已选 \(selectionSummary.count) 项")
+                    .font(JingType.secondary)
+                    .foregroundStyle(JingPalette.inkSecondary(scheme))
+                    .monospacedDigit()
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 12)
+
+            JingDestructiveHoverButton(
+                cleanApplyButtonTitle,
+                scale: .large,
+                prominent: true,
+                disabled: selectionSummary.isEmpty || model.busy
+            ) {
                 onRequestApply()
             }
         }
         .padding(.leading, 236)
-        .padding(.trailing, 24)
-        .frame(height: 58)
+        .padding(.trailing, 28)
+        .frame(height: 60)
         .background(JingPalette.actionBarFill(scheme))
         .overlay(alignment: .top) {
             Rectangle()
-                .fill(JingPalette.hairline(scheme))
-                .frame(height: 1)
+                .fill(JingTheme.settingsHairline(scheme))
+                .frame(height: 0.5)
         }
     }
 
@@ -1485,14 +2055,14 @@ struct CleanWorkspaceView: View {
     }
 }
 
+// MARK: - Clean Group Tray (L1)
+
 private struct CleanGroupTray: View {
     let section: CleanGroupSection
     let expanded: Bool
     let selectedPaths: Set<String>
     let busy: Bool
-    let fullDiskAccessGranted: Bool
     let isUserProtected: (JingRow) -> Bool
-    let isKeptPersonalData: (JingRow) -> Bool
     let onToggleExpand: () -> Void
     let onToggleGroupSelect: () -> Void
     let onToggleRow: (JingRow) -> Void
@@ -1508,8 +2078,33 @@ private struct CleanGroupTray: View {
         return .mixed
     }
 
+    @ViewBuilder
+    private var trailingSize: some View {
+        if section.policy == .blocked {
+            Text(section.rows.contains(where: \.isRunningLocked) ? "0 B / \(JingFormat.bytes(section.totalBytes))" : "仅展示")
+                .font(JingType.body)
+                .foregroundStyle(JingPalette.inkTertiary(scheme))
+                .monospacedDigit()
+        } else if section.totalBytes > 0 && section.selectedBytes == section.totalBytes {
+            Text(JingFormat.bytes(section.totalBytes))
+                .font(JingType.body.weight(.medium))
+                .foregroundStyle(JingPalette.inkPrimary(scheme))
+                .monospacedDigit()
+        } else if section.selectedBytes > 0 {
+            Text("\(JingFormat.bytes(section.selectedBytes)) / \(JingFormat.bytes(section.totalBytes))")
+                .font(JingType.body.weight(.medium))
+                .foregroundStyle(JingPalette.inkPrimary(scheme))
+                .monospacedDigit()
+        } else {
+            Text("0 B / \(JingFormat.bytes(section.totalBytes))")
+                .font(JingType.body)
+                .foregroundStyle(JingPalette.inkTertiary(scheme))
+                .monospacedDigit()
+        }
+    }
+
     var body: some View {
-        ZenTray {
+        ZenTray(padding: 0, cornerRadius: 14) {
             VStack(spacing: 0) {
                 HStack(spacing: 12) {
                     JingCheckButton(
@@ -1521,37 +2116,33 @@ private struct CleanGroupTray: View {
                     .disabled(busy || section.selectableCount == 0)
 
                     Button(action: onToggleExpand) {
-                        HStack(spacing: 10) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 7) {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(alignment: .firstTextBaseline, spacing: 8) {
                                     Text(section.title)
-                                        .font(.system(size: 13.5, weight: .medium))
+                                        .font(JingType.groupTitle)
                                         .foregroundStyle(JingPalette.inkPrimary(scheme))
+                                        .lineLimit(1)
 
-                                    groupPolicyTag
+                                    if section.policy == .blocked {
+                                        Text("只读")
+                                            .font(JingType.micro)
+                                            .foregroundStyle(JingPalette.inkTertiary(scheme))
+                                    }
                                 }
 
                                 Text(section.subtitle)
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(JingPalette.inkSecondary(scheme))
+                                    .font(JingType.secondary)
+                                    .foregroundStyle(JingPalette.inkTertiary(scheme))
                                     .lineLimit(1)
                             }
 
                             Spacer(minLength: 8)
 
-                            if section.policy == .blocked {
-                                Text("仅只读展示")
-                                    .font(.system(size: 12.5, weight: .regular))
-                                    .foregroundStyle(JingPalette.inkTertiary(scheme))
-                            } else {
-                                Text("\(JingFormat.bytes(section.selectedBytes)) / \(JingFormat.bytes(section.totalBytes))")
-                                    .font(.system(size: 12.5, weight: .regular))
-                                    .foregroundStyle(JingPalette.inkSecondary(scheme))
-                                    .monospacedDigit()
-                            }
+                            trailingSize
 
                             Image(systemName: "chevron.right")
-                                .font(.system(size: 11, weight: .regular))
+                                .font(.system(size: 10.5, weight: .medium))
                                 .foregroundStyle(JingPalette.inkTertiary(scheme))
                                 .rotationEffect(.degrees(expanded ? 90 : 0))
                                 .frame(width: 14)
@@ -1559,79 +2150,156 @@ private struct CleanGroupTray: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(expanded ? "收起 \(section.title)" : "展开 \(section.title)")
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-                .frame(minHeight: 56)
-                .background(headerHover ? JingPalette.rowHover(scheme) : Color.clear)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 15)
+                .frame(minHeight: 62)
+                .background(headerHover ? JingPalette.rowHover(scheme).opacity(0.6) : Color.clear)
                 .onHover { headerHover = $0 }
 
                 if expanded {
-                    Rectangle()
-                        .fill(JingPalette.hairline(scheme))
-                        .frame(height: 1)
-
-                    VStack(spacing: 0) {
-                        ForEach(Array(section.rows.enumerated()), id: \.element.id) { index, row in
-                            if index > 0 {
-                                Rectangle()
-                                    .fill(JingPalette.hairline(scheme))
-                                    .frame(height: 1)
-                                    .padding(.horizontal, 16)
-                            }
-
+                    LazyVStack(spacing: 2) {
+                        ForEach(section.rows) { row in
                             CleanItemRowView(
                                 row: row,
                                 isSelected: selectedPaths.contains(row.path),
                                 busy: busy,
-                                requiresFdaNotice: !fullDiskAccessGranted && row.path.contains("/Library/Containers/"),
                                 isUserProtected: isUserProtected(row),
-                                isKeptPersonalData: isKeptPersonalData(row),
                                 onToggle: { onToggleRow(row) },
                                 onProtect: { onProtectRow(row) }
                             )
                         }
                     }
+                    .padding(.top, 2)
+                    .padding(.bottom, 10)
                 }
             }
         }
     }
+}
 
-    @ViewBuilder
-    private var groupPolicyTag: some View {
-        switch section.policy {
-        case .recommended:
-            JingTag("默认推荐", style: .recommended)
-        case .review:
-            JingTag("按需复核", style: .neutral)
-        case .blocked:
-            JingTag("硬保护 · 只读", style: .neutral)
+private struct ManualStorageRow: View {
+    let model: JingModel
+    let item: ManualStorageItem
+    @Environment(\.colorScheme) private var scheme
+    @State private var hovering = false
+
+    private var actionTitle: String {
+        switch item.action {
+        case .revealInFinder: "在访达显示"
+        case .openICloudSettings: "iCloud 设置"
+        case .openUsersSettings: "用户设置"
+        case .openStorageSettings: "储存空间"
+        }
+    }
+
+    var body: some View {
+        let exists = pathStillExists(item.path)
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.title)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(JingPalette.inkPrimary(scheme).opacity(0.88))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(item.path)
+                Text(item.isPartial ? "\(item.guidance)（目录较大，当前为下限估算）" : item.guidance)
+                    .font(.system(size: 11))
+                    .foregroundStyle(JingPalette.inkSecondary(scheme))
+                    .lineLimit(1)
+                    .help(item.isPartial ? "\(item.guidance)（目录较大，当前为下限估算）" : item.guidance)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Text(JingFormat.bytes(item.bytes) + (item.isPartial ? "+" : ""))
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(JingPalette.inkSecondary(scheme))
+                .fixedSize()
+            HStack(spacing: 6) {
+                if item.action != .revealInFinder && exists {
+                    JingRowIconButton(systemImage: "folder", label: "在访达中显示") {
+                        model.revealManualStorageInFinder(item)
+                    }
+                }
+                JingCapsuleButton(actionTitle, scale: .small) {
+                    model.performManualStorageAction(item)
+                }
+            }
+            .frame(width: 128, alignment: .trailing)
+        }
+        .padding(.leading, 46)
+        .padding(.trailing, 18)
+        .padding(.vertical, 8)
+        .frame(minHeight: 46)
+        .background(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(hovering ? JingPalette.rowHover(scheme) : Color.clear)
+                .padding(.horizontal, 8)
+        )
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .contextMenu {
+            Button("在访达中显示") { model.revealManualStorageInFinder(item) }
+                .disabled(!exists)
+            Button("拷贝路径") { copyTextToPasteboard(item.path) }
         }
     }
 }
+
+// MARK: - Clean Item Row (L2: lighter, smaller, two lines)
 
 private struct CleanItemRowView: View {
     let row: JingRow
     let isSelected: Bool
     let busy: Bool
-    let requiresFdaNotice: Bool
     let isUserProtected: Bool
-    let isKeptPersonalData: Bool
     let onToggle: () -> Void
     let onProtect: () -> Void
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovering = false
 
     private var canToggleProtect: Bool {
         !row.blocked || isUserProtected || row.reason == "已加入保护清单"
     }
 
+    private var blockedHint: (text: String, isWarning: Bool)? {
+        JingFormat.blockedActionableHint(for: row, isUserProtected: isUserProtected)
+    }
+
+    @ViewBuilder
+    private var microStatus: some View {
+        if isUserProtected {
+            Text("已保留")
+                .font(JingType.micro)
+                .foregroundStyle(JingPalette.inkSecondary(scheme))
+        } else if !row.blocked && row.reason == "purge" {
+            Text("项目产物")
+                .font(JingType.micro)
+                .foregroundStyle(JingPalette.inkTertiary(scheme))
+        } else if !row.blocked && JingFormat.requiresAdmin(row) {
+            Text("需管理员权限")
+                .font(JingType.micro)
+                .foregroundStyle(JingPalette.inkTertiary(scheme))
+        } else if row.blocked {
+            let status = JingFormat.blockedMicroStatus(for: row, isUserProtected: isUserProtected)
+            Text(status.label)
+                .font(JingType.micro)
+                .foregroundStyle(status.isWarning ? JingPalette.amberText(scheme) : JingPalette.inkTertiary(scheme))
+        }
+    }
+
     var body: some View {
+        let title = JingFormat.friendlyCleanTitle(for: row)
+        let isInstaller = row.group == "安装包" || row.reason == "installer"
+
         HStack(spacing: 12) {
             JingCheckButton(
                 state: row.blocked ? .locked : (isSelected ? .checked : .unchecked),
-                accessibilityTitle: JingFormat.displayTitle(for: row)
+                accessibilityTitle: title,
+                size: 14.5
             ) {
                 onToggle()
             }
@@ -1642,35 +2310,36 @@ private struct CleanItemRowView: View {
                     onToggle()
                 }
             } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(JingFormat.displayTitle(for: row))
-                            .font(.system(size: 13.5, weight: .regular))
-                            .foregroundStyle(row.blocked ? JingPalette.inkSecondary(scheme) : JingPalette.inkPrimary(scheme))
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(title)
+                            .font(JingType.rowTitle)
+                            .foregroundStyle(
+                                row.blocked
+                                    ? JingPalette.inkTertiary(scheme)
+                                    : JingPalette.inkPrimary(scheme).opacity(0.88)
+                            )
                             .lineLimit(1)
                             .truncationMode(.middle)
 
-                        if requiresFdaNotice {
-                            JingTag("需完全磁盘访问权限", style: .amber)
-                        }
-                        if isUserProtected {
-                            JingTag("已设为保留", style: .jade)
-                        } else if isKeptPersonalData {
-                            JingTag("上次已保留", style: .jade)
+                        if !isInstaller {
+                            microStatus
                         }
                     }
 
                     Text(JingFormat.prettyPath(row.path))
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .foregroundStyle(JingPalette.inkTertiary(scheme))
+                        .font(JingType.monoPath)
+                        .foregroundStyle(JingPalette.inkTertiary(scheme).opacity(0.82))
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .help(row.path)
 
-                    Text(JingFormat.cleanRowReasonText(for: row))
-                        .font(.system(size: 12))
-                        .foregroundStyle(JingPalette.inkSecondary(scheme))
-                        .lineLimit(1)
+                    if !isInstaller, let hint = blockedHint {
+                        Text(hint.text)
+                            .font(JingType.micro)
+                            .foregroundStyle(hint.isWarning ? JingPalette.amberText(scheme) : JingPalette.inkTertiary(scheme))
+                            .lineLimit(1)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
@@ -1678,59 +2347,75 @@ private struct CleanItemRowView: View {
             .buttonStyle(.plain)
             .disabled(busy || row.blocked)
 
-            HStack(spacing: 8) {
-                if canToggleProtect {
-                    JingKeepButton(isKept: isUserProtected, busy: busy, visible: hovering) {
-                        onProtect()
-                    }
-                }
-
-                JingRevealButton(path: row.path, visible: hovering)
-
+            HStack(spacing: 6) {
                 Text(JingFormat.bytes(row.bytes))
-                    .font(.system(size: 12.5, weight: .regular))
+                    .font(JingType.secondary)
                     .foregroundStyle(JingPalette.inkSecondary(scheme))
                     .monospacedDigit()
-                    .frame(minWidth: 68, alignment: .trailing)
+                    .frame(minWidth: 64, alignment: .trailing)
+
+                // Fixed-width icon slots: always laid out, only faded in, so nothing shifts on hover.
+                HStack(spacing: 2) {
+                    if canToggleProtect {
+                        JingRowIconButton(
+                            systemImage: isUserProtected ? "shield.fill" : "shield",
+                            label: isUserProtected ? "取消保留" : "加入保留名单",
+                            activeTint: isUserProtected ? JingPalette.inkPrimary(scheme).opacity(0.76) : nil,
+                            visible: hovering || isUserProtected
+                        ) {
+                            onProtect()
+                        }
+                        .disabled(busy)
+                    } else {
+                        Color.clear.frame(width: 24, height: 24)
+                    }
+
+                    JingRowIconButton(
+                        systemImage: "folder",
+                        label: "在访达中显示",
+                        visible: hovering
+                    ) {
+                        revealPathInFinder(row.path)
+                    }
+                }
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .frame(minHeight: 48)
-        .background(hovering && !row.blocked ? JingPalette.rowHover(scheme) : Color.clear)
+        .padding(.leading, 46)
+        .padding(.trailing, 18)
+        .padding(.vertical, 8)
+        .frame(minHeight: 46)
+        .background(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(hovering && !row.blocked ? JingPalette.rowHover(scheme) : Color.clear)
+                .padding(.horizontal, 8)
+        )
+        .contentShape(Rectangle())
         .onHover { hovering = $0 }
-    }
-}
-
-// MARK: - Quiet Row Actions (revealed on hover)
-
-/// "保留": keep this path permanently — future scans never pre-select or clean it.
-struct JingKeepButton: View {
-    let isKept: Bool
-    let busy: Bool
-    let visible: Bool
-    let action: () -> Void
-
-    var body: some View {
-        let shown = visible || isKept
-        JingCapsuleButton(
-            isKept ? "已保留" : "保留",
-            scale: .small,
-            isProtected: isKept,
-            disabled: busy
-        ) {
-            action()
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovering)
+        .contextMenu {
+            Button("在访达中显示") {
+                revealPathInFinder(row.path)
+            }
+            Button("复制路径") {
+                copyTextToPasteboard(row.path)
+            }
+            if canToggleProtect {
+                Divider()
+                Button(isUserProtected ? "取消保留" : "加入保留名单") {
+                    onProtect()
+                }
+                .disabled(busy)
+            }
         }
-        .opacity(shown ? 1 : 0)
-        .allowsHitTesting(shown)
-        .help(isKept ? "取消保留，恢复正常扫描" : "始终保留此项：以后扫描不再勾选或清理")
-        .accessibilityHidden(!shown)
     }
 }
 
-/// Borderless text action for section headers (e.g. 全选), ink-toned with a soft hover wash.
+// MARK: - Quiet Row Actions
+
+/// Borderless text action (e.g. 全选), ink-toned with a soft hover wash.
 struct JingQuietTextButton: View {
     private let title: String
+    private let subdued: Bool
     private let disabled: Bool
     private let action: () -> Void
 
@@ -1738,47 +2423,45 @@ struct JingQuietTextButton: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovered = false
 
-    init(_ title: String, disabled: Bool = false, action: @escaping () -> Void) {
+    init(_ title: String, subdued: Bool = false, disabled: Bool = false, action: @escaping () -> Void) {
         self.title = title
+        self.subdued = subdued
         self.disabled = disabled
         self.action = action
+    }
+
+    private var restingColor: Color {
+        subdued ? JingPalette.inkTertiary(scheme) : JingPalette.inkSecondary(scheme)
     }
 
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 12, weight: .regular))
-                .foregroundStyle(hovered ? JingPalette.inkPrimary(scheme) : JingPalette.inkSecondary(scheme))
-                .padding(.horizontal, 8)
+                .font(JingType.secondary)
+                .foregroundStyle(hovered && !disabled ? JingPalette.inkPrimary(scheme) : restingColor)
+                .padding(.horizontal, subdued ? 6 : 8)
                 .frame(height: 22)
-                .background(Capsule().fill(hovered ? JingPalette.rowHover(scheme) : Color.clear))
+                .background(Capsule().fill(hovered && !disabled && !subdued ? JingPalette.rowHover(scheme) : Color.clear))
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .disabled(disabled)
+        .opacity(disabled ? 0.42 : 1.0)
         .onHover { hovered = $0 }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovered)
     }
 }
 
-/// Low-frequency "show in Finder" affordance; stays invisible until its row is hovered.
+/// Low-frequency "show in Finder" affordance; stays invisible until its owner is hovered.
 struct JingRevealButton: View {
     let path: String
     let visible: Bool
     var label: String = "在访达中显示"
-    var size: CGFloat = 24
 
     var body: some View {
-        JingCircleIconButton(
-            systemImage: "arrow.up.forward.square",
-            label: label,
-            size: size
-        ) {
+        JingRowIconButton(systemImage: "folder", label: label, visible: visible) {
             revealPathInFinder(path)
         }
-        .opacity(visible ? 1 : 0)
-        .allowsHitTesting(visible)
-        .accessibilityHidden(!visible)
     }
 }
 
@@ -1791,7 +2474,6 @@ struct UninstallWorkspaceView: View {
     @Binding var searchText: String
     @Binding var sortField: UninstallSortField
     @Binding var modeByApp: [String: UninstallMode]
-    @Binding var savedChoicesByApp: [String: Set<String>]
     let onRequestApply: () -> Void
 
     private struct PendingAppDrop: Equatable {
@@ -1849,7 +2531,7 @@ struct UninstallWorkspaceView: View {
 
     private var activeAppIsTrashed: Bool {
         guard let app = activeApp else { return false }
-        return model.trashApps.contains(app)
+        return model.trashApps.contains(where: { $0.path == app.path })
     }
 
     var body: some View {
@@ -1860,25 +2542,35 @@ struct UninstallWorkspaceView: View {
                 splitMasterDetailView
             }
         }
-        .onChange(of: model.apps) { _, _ in
-            if showingDetail && pendingAppDrop == nil {
-                ensureActiveAppInspectedIfNeeded()
-            }
+        .onAppear {
+            if showingDetail { ensureActiveAppInspectedIfNeeded() }
         }
-        .onChange(of: model.busy) { _, isBusy in
-            guard !isBusy, let drop = pendingAppDrop else { return }
-            pendingAppDrop = nil
-            if let match = resolveDroppedApp(path: drop.path, resolvedPath: drop.resolvedPath, bundleID: drop.bundleID) {
-                showingDetail = true
-                selectApp(match.app, inTrash: match.inTrash)
-            } else {
-                model.message = "未能匹配拖入的应用（仅支持已安装应用目录或废纸篓中的唯一应用）。"
-            }
+        .onChange(of: model.appListGeneration) { resolvePendingDrop() }
+        .onChange(of: model.appListLoading) { resolvePendingDrop() }
+        .onChange(of: model.appListRefreshing) { resolvePendingDrop() }
+        .onChange(of: activeApp?.path) {
+            if showingDetail && pendingAppDrop == nil { ensureActiveAppInspectedIfNeeded() }
         }
         .onChange(of: showingDetail) { _, isShowing in
-            if isShowing && pendingAppDrop == nil {
-                ensureActiveAppInspectedIfNeeded()
-            }
+            if isShowing && pendingAppDrop == nil { ensureActiveAppInspectedIfNeeded() }
+        }
+        .onChange(of: model.writing) { _, writing in
+            if writing { pendingAppDrop = nil }
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didTerminateApplicationNotification)) { _ in
+            model.refreshRunningState()
+        }
+    }
+
+    private func resolvePendingDrop() {
+        guard !model.writing, let drop = pendingAppDrop else { return }
+        if let match = resolveDroppedApp(path: drop.path, resolvedPath: drop.resolvedPath, bundleID: drop.bundleID) {
+            pendingAppDrop = nil
+            showingDetail = true
+            selectApp(match.app, inTrash: match.inTrash)
+        } else if !model.appListLoading && !model.appListRefreshing {
+            pendingAppDrop = nil
+            model.message = JingBannerMessage("未能匹配拖入的应用（仅支持已安装应用目录或废纸篓中的唯一应用）。")
         }
     }
 
@@ -1895,32 +2587,33 @@ struct UninstallWorkspaceView: View {
 
             HStack(spacing: 6) {
                 Text("连同散落缓存与容器残留，将应用归入废纸篓")
-                    .font(.system(size: 14.5, weight: .regular))
+                    .font(JingType.groupTitle.weight(.regular))
                     .tracking(0.3)
                     .foregroundStyle(JingTheme.inkPrimary(scheme).opacity(0.86))
                     .lineLimit(1)
 
-                ZenBrushCitationButton("按应用本体、缓存容器与个人数据分层核验（个人数据默认保留）；后台自动感知新移入废纸篓的应用残留。")
+                ZenBrushCitationButton("按应用本体、缓存容器与个人资料分层核验（个人资料默认勾选移入废纸篓，取消勾选则保留原位）；后台自动感知新移入废纸篓的应用残留。")
             }
             .zIndex(30)
 
-            if model.busy {
+            if showingDetail && model.appListLoading && model.apps.isEmpty {
                 HStack(spacing: 10) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text(model.progress.isEmpty ? "正在读取已安装应用…" : model.progress)
-                        .font(.system(size: 12.5))
+                    ZenInkRippleSpinner(size: 15)
+                    Text("正在读取已安装应用…")
+                        .font(JingType.rowTitle)
                         .foregroundStyle(JingPalette.inkSecondary(scheme))
                         .lineLimit(1)
                     if !model.writing {
                         JingCapsuleButton("取消", scale: .small) {
-                            model.cancel()
+                            pendingAppDrop = nil
+                            showingDetail = false
+                            model.cancelAppList()
                         }
                     }
                 }
                 .padding(.top, 4)
             } else {
-                JingCapsuleButton("选择应用", scale: .large, prominent: true) {
+                JingCapsuleButton("扫描应用", scale: .large, prominent: true, disabled: model.writing) {
                     showingDetail = true
                     if model.apps.isEmpty {
                         model.loadApps()
@@ -1941,7 +2634,7 @@ struct UninstallWorkspaceView: View {
                             .fill(JingPalette.amberAccent(scheme))
                             .frame(width: 6, height: 6)
                         Text("刚移入废纸篓：\(firstTrash.name) · 清理残留")
-                            .font(.system(size: 12, weight: .regular))
+                            .font(JingType.secondary)
                             .foregroundStyle(JingPalette.amberText(scheme))
                             .lineLimit(1)
                     }
@@ -1957,7 +2650,7 @@ struct UninstallWorkspaceView: View {
                     )
                 }
                 .buttonStyle(.plain)
-                .disabled(model.busy)
+                .disabled(model.writing)
                 .padding(.top, 2)
             }
 
@@ -1970,7 +2663,7 @@ struct UninstallWorkspaceView: View {
         .overlay {
             if isDropTargeted {
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(JingPalette.accent(scheme).opacity(0.45), style: StrokeStyle(lineWidth: 1.5, dash: [6, 5]))
+                    .strokeBorder(JingPalette.inkFocusBorder(scheme), style: StrokeStyle(lineWidth: 1.5, dash: [6, 5]))
                     .padding(14)
                     .allowsHitTesting(false)
             }
@@ -1986,11 +2679,12 @@ struct UninstallWorkspaceView: View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
                 leftAppListPane
-                    .frame(width: 262)
+                    .disabled(model.writing)
+                    .frame(width: 264)
 
                 Rectangle()
-                    .fill(JingPalette.hairline(scheme))
-                    .frame(width: 1)
+                    .fill(JingTheme.settingsHairline(scheme))
+                    .frame(width: 0.5)
 
                 rightAnatomyPane
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1999,6 +2693,14 @@ struct UninstallWorkspaceView: View {
             uninstallStickyFooter
         }
         .padding(.top, 14)
+        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { handleAppDrop(providers: $0) }
+        .onReceive(NotificationCenter.default.publisher(for: .jingTriggerSearch)) { _ in
+            searchFocused = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .jingTriggerRescan)) { _ in
+            guard !model.writing else { return }
+            model.loadApps(force: true)
+        }
     }
 
     private var leftAppListPane: some View {
@@ -2028,11 +2730,11 @@ struct UninstallWorkspaceView: View {
             .frame(maxWidth: .infinity)
 
             ScrollView {
-                LazyVStack(spacing: 10) {
+                LazyVStack(spacing: 12) {
                     if !filteredTrashApps.isEmpty {
-                        VStack(alignment: .leading, spacing: 2) {
+                        VStack(alignment: .leading, spacing: 3) {
                             Text("废纸篓新移入 · 待清余痕")
-                                .font(.system(size: 11, weight: .medium))
+                                .font(JingType.micro.weight(.medium))
                                 .foregroundStyle(JingPalette.amberText(scheme))
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
@@ -2061,20 +2763,23 @@ struct UninstallWorkspaceView: View {
                         )
                     }
 
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: 3) {
                             HStack {
                                 Text("已安装应用")
-                                    .font(.system(size: 11, weight: .medium))
+                                    .font(JingType.micro.weight(.medium))
                                     .foregroundStyle(JingPalette.inkTertiary(scheme))
                                 Spacer()
+                                if model.appListRefreshing || model.appListLoading {
+                                    ZenInkRippleSpinner(size: 13)
+                                }
                                 JingCircleIconButton(
                                     systemImage: "arrow.clockwise",
                                     label: "刷新应用列表",
                                     size: 22
                                 ) {
-                                    model.loadApps()
+                                    model.loadApps(force: true)
                                 }
-                                .disabled(model.busy)
+                                .disabled(model.writing)
                             }
                             .padding(.horizontal, 8)
                             .padding(.top, 4)
@@ -2082,7 +2787,7 @@ struct UninstallWorkspaceView: View {
 
                             if filteredInstalledApps.isEmpty {
                                 Text("无匹配应用")
-                                    .font(.system(size: 12))
+                                    .font(JingType.secondary)
                                     .foregroundStyle(JingPalette.inkTertiary(scheme))
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 18)
@@ -2105,9 +2810,8 @@ struct UninstallWorkspaceView: View {
                 .padding(.bottom, 12)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 10)
-        .padding(.bottom, 10)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
     }
 
     // MARK: Right '器与痕' Anatomy Pane
@@ -2118,23 +2822,25 @@ struct UninstallWorkspaceView: View {
             let isTrashed = activeAppIsTrashed
             let rows = model.details[app.path] ?? []
             let appRows = rows.filter { $0.path == app.path || $0.group == "app" }
+            let personalDataRows = rows.filter { isUninstallPersonalRow($0, appPath: app.path) }
+            let personalPaths = Set(personalDataRows.map(\.path))
             let safeRemnantRows = rows.filter { row in
-                row.path != app.path && row.group != "app" && !row.blocked && row.recommended
-            }
-            let personalDataRows = rows.filter { row in
                 row.path != app.path
                     && row.group != "app"
-                    && ((!row.blocked && !row.recommended) || model.isKeptPersonalData(row) || model.isProtectedByUser(row))
+                    && !personalPaths.contains(row.path)
+                    && (!row.blocked || model.isProtectedByUser(row))
             }
-            let personalPaths = Set(personalDataRows.map(\.path))
             let restrictedRows = rows.filter { row in
-                row.path != app.path && row.group != "app" && row.blocked && !personalPaths.contains(row.path)
+                row.path != app.path
+                    && row.group != "app"
+                    && row.blocked
+                    && !personalPaths.contains(row.path)
+                    && !model.isProtectedByUser(row)
             }
 
             let isHomebrew = isAppHomebrew(app)
             let isRunning = isAppRunning(app)
-            let isOutsidePreviewOnly = rows.contains { $0.reason == "此安装位置仅供预览" }
-            let currentMode = resolvedMode(for: app, inTrash: isTrashed, isHomebrew: isHomebrew)
+            let currentMode = resolvedMode(for: app, inTrash: isTrashed)
 
             let selectedForApp = rows.filter { !$0.blocked && model.selected.contains($0.path) }
             let uncoveredSelected = JingFormat.filterUncoveredPaths(Set(selectedForApp.map(\.path)))
@@ -2149,19 +2855,19 @@ struct UninstallWorkspaceView: View {
             let hasPersonalSelected = personalDataRows.contains { !$0.blocked && model.selected.contains($0.path) }
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 24) {
                     // Anatomy Header
                     JingFlatSettingsTray {
                         HStack(spacing: 16) {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text(app.name)
-                                    .font(.system(size: 20, weight: .medium))
+                                    .font(.system(size: 20, weight: .semibold))
                                     .foregroundStyle(JingPalette.inkPrimary(scheme))
                                     .lineLimit(1)
 
                                 HStack(spacing: 8) {
                                     Text("已选 \(JingFormat.bytes(selectedBytes)) / 总占 \(JingFormat.bytes(totalAppBytes > 0 ? totalAppBytes : JingFormat.parseSize(app.size)))")
-                                        .font(.system(size: 12.5, weight: .regular))
+                                        .font(JingType.rowTitle)
                                         .foregroundStyle(JingPalette.inkSecondary(scheme))
                                         .monospacedDigit()
                                 }
@@ -2177,8 +2883,7 @@ struct UninstallWorkspaceView: View {
                                     JingRevealButton(
                                         path: app.path,
                                         visible: anatomyHeaderHovered,
-                                        label: "在访达中显示应用",
-                                        size: 22
+                                        label: "在访达中显示应用"
                                     )
                                 }
                             }
@@ -2194,8 +2899,8 @@ struct UninstallWorkspaceView: View {
                             )
                             .frame(width: 156, height: 104)
                         }
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 14)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 16)
                     }
                     .onHover { anatomyHeaderHovered = $0 }
 
@@ -2207,42 +2912,26 @@ struct UninstallWorkspaceView: View {
                             let modeBinding = Binding<UninstallMode>(
                                 get: { currentMode },
                                 set: { newMode in
-                                    applyModeChange(newMode, for: app, inTrash: isTrashed, isHomebrew: isHomebrew)
+                                    applyModeChange(newMode, for: app, inTrash: isTrashed)
                                 }
                             )
                             JingSegmentedPicker(
                                 selection: modeBinding,
-                                options: UninstallMode.allCases.map { ($0, $0.rawValue) },
-                                disabledOptions: isHomebrew ? [.full] : []
+                                options: UninstallMode.allCases.map { ($0, $0.rawValue) }
                             )
-                            .disabled(model.busy)
+                            .disabled(model.writing || model.inspectingAppPaths.contains(app.path))
                         }
                         Spacer()
                     }
 
                     // Inline safety notices
-                    if isRunning {
-                        anatomyInlineBanner(
-                            text: "\(app.name) 正在运行，图形端不会强制终止活跃进程",
-                            isAmber: true,
-                            actionTitle: "重新核对"
-                        ) {
-                            reInspectApp(app, inTrash: isTrashed)
-                        }
+                    if isRunning || model.quittingAppID == app.path {
+                        runningAppInlineBanner(for: app, inTrash: isTrashed)
                     }
 
                     if isHomebrew {
                         anatomyInlineBanner(
-                            text: "由 Homebrew 管理，本体请用 brew uninstall，此处可清理缓存与资料",
-                            isAmber: false,
-                            actionTitle: nil,
-                            action: nil
-                        )
-                    }
-
-                    if isOutsidePreviewOnly {
-                        anatomyInlineBanner(
-                            text: "此安装位置位于 /Applications 之外，当前仅供只读预览",
+                            text: "由 Homebrew 管理 · 应用本体交由 brew uninstall --cask 卸载，所选残留移入废纸篓",
                             isAmber: false,
                             actionTitle: nil,
                             action: nil
@@ -2253,17 +2942,21 @@ struct UninstallWorkspaceView: View {
                     if model.details[app.path] == nil {
                         JingFlatSettingsTray {
                             HStack(spacing: 10) {
-                                if model.busy {
-                                    ProgressView().controlSize(.small)
-                                    Text(model.progress.isEmpty ? "正在核对 \(app.name) 的关联文件…" : model.progress)
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(JingPalette.inkSecondary(scheme))
-                                } else {
-                                    Text("尚未核对 \(app.name) 的关联文件")
-                                        .font(.system(size: 13))
+                                if model.inspectingAppPaths.contains(app.path) {
+                                    ZenInkRippleSpinner(size: 15)
+                                    Text("正在核对 \(app.name) 的关联文件…")
+                                        .font(JingType.body)
                                         .foregroundStyle(JingPalette.inkSecondary(scheme))
                                     Spacer()
-                                    JingCapsuleButton("立即核对", scale: .small) {
+                                    JingCapsuleButton("取消", scale: .small) {
+                                        model.cancelInspection(app.path)
+                                    }
+                                } else {
+                                    Text(model.inspectionErrors[app.path]?.text ?? "尚未核对 \(app.name) 的关联文件")
+                                        .font(JingType.body)
+                                        .foregroundStyle(JingPalette.inkSecondary(scheme))
+                                    Spacer()
+                                    JingCapsuleButton("立即核对", scale: .small, disabled: model.writing) {
                                         reInspectApp(app, inTrash: isTrashed)
                                     }
                                 }
@@ -2287,9 +2980,12 @@ struct UninstallWorkspaceView: View {
                         }
 
                         if !safeRemnantRows.isEmpty {
+                            let hasHelperRows = safeRemnantRows.contains {
+                                $0.group == "辅助程序" || JingFormat.requiresAdmin($0)
+                            }
                             anatomySection(
                                 title: "关联残留",
-                                note: "可安全重建 · 默认勾选",
+                                note: hasHelperRows ? "系统辅助项默认未选，需管理员权限" : "可安全重建",
                                 rows: safeRemnantRows,
                                 app: app,
                                 isAppBundleSection: false,
@@ -2302,7 +2998,7 @@ struct UninstallWorkspaceView: View {
                         if !personalDataRows.isEmpty {
                             anatomySection(
                                 title: "个人资料",
-                                note: "默认不勾选 · 未勾选的下次仍保留",
+                                note: "取消勾选即保留原位",
                                 rows: personalDataRows,
                                 app: app,
                                 isAppBundleSection: false,
@@ -2315,7 +3011,7 @@ struct UninstallWorkspaceView: View {
                         if !restrictedRows.isEmpty {
                             anatomySection(
                                 title: "系统与受限项",
-                                note: "仅只读展示",
+                                note: "仅展示",
                                 rows: restrictedRows,
                                 app: app,
                                 isAppBundleSection: false,
@@ -2326,14 +3022,14 @@ struct UninstallWorkspaceView: View {
                         }
                     }
                 }
-                .padding(.horizontal, 24)
-                .padding(.top, 10)
-                .padding(.bottom, 24)
+                .padding(.horizontal, 32)
+                .padding(.top, 16)
+                .padding(.bottom, 32)
             }
         } else {
             VStack(spacing: 10) {
-                Text("请从左侧选择应用以审视关联文件")
-                    .font(.system(size: 13.5))
+                Text("点按左侧列表中的应用，查看关联文件")
+                    .font(JingType.sectionTitle.weight(.regular))
                     .foregroundStyle(JingPalette.inkSecondary(scheme))
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -2341,20 +3037,20 @@ struct UninstallWorkspaceView: View {
     }
 
     private var uninstallStickyFooter: some View {
+        let currentApp = activeApp
+        let activeQuitting = currentApp.map { model.quittingAppID == $0.path } ?? false
+        let activeRunning = currentApp.map { isAppRunning($0) } ?? false
+
         let footerInfo: (count: Int, bytes: Int64, selectedPersonal: Int, unselectedPersonal: Int, ctaLabel: String) = {
-            guard let app = activeApp else {
+            guard let app = currentApp else {
                 return (0, 0, 0, 0, "移入废纸篓")
             }
             let isTrashed = activeAppIsTrashed
             let rows = model.details[app.path] ?? []
             let appRows = rows.filter { $0.path == app.path || $0.group == "app" }
-            let personalDataRows = rows.filter { row in
-                row.path != app.path
-                    && row.group != "app"
-                    && ((!row.blocked && !row.recommended) || model.isKeptPersonalData(row) || model.isProtectedByUser(row))
-            }
+            let personalDataRows = rows.filter { isUninstallPersonalRow($0, appPath: app.path) }
             let isHomebrew = isAppHomebrew(app)
-            let currentMode = resolvedMode(for: app, inTrash: isTrashed, isHomebrew: isHomebrew)
+            let currentMode = resolvedMode(for: app, inTrash: isTrashed)
             let selectedForApp = rows.filter { !$0.blocked && model.selected.contains($0.path) }
             let uncoveredSelected = JingFormat.filterUncoveredPaths(Set(selectedForApp.map(\.path)))
             let selectedBytes = selectedForApp
@@ -2364,36 +3060,46 @@ struct UninstallWorkspaceView: View {
             let hasAppSelected = appRows.contains { !$0.blocked && model.selected.contains($0.path) }
             let selectedPersonalCount = personalDataRows.filter { !$0.blocked && model.selected.contains($0.path) }.count
             let unselectedPersonalCount = personalDataRows.filter { !$0.blocked && !model.selected.contains($0.path) }.count
-            let label = (currentMode == .full && hasAppSelected) ? "移入废纸篓" : "清理所选资料"
+            let label: String
+            if currentMode == .full && hasAppSelected {
+                label = isHomebrew ? "通过 Homebrew 卸载" : "移入废纸篓"
+            } else {
+                label = "清理所选资料"
+            }
             return (uncoveredSelected.count, selectedBytes, selectedPersonalCount, unselectedPersonalCount, label)
         }()
 
-        let personalSummarySuffix: String = {
-            if footerInfo.selectedPersonal > 0 && footerInfo.unselectedPersonal > 0 {
-                return " · 含 \(footerInfo.selectedPersonal) 项个人资料，其余未选保留"
-            } else if footerInfo.selectedPersonal > 0 {
-                return " · 含 \(footerInfo.selectedPersonal) 项个人资料"
-            } else if footerInfo.unselectedPersonal > 0 {
-                return " · 未选个人资料均保留"
-            }
-            return ""
-        }()
+        let personalSummarySuffix: String = footerInfo.unselectedPersonal > 0
+            ? " · 保留 \(footerInfo.unselectedPersonal) 项个人资料"
+            : ""
 
         return HStack(spacing: 14) {
-            if footerInfo.count == 0 {
-                Text("未选择清理条目")
-                    .font(.system(size: 12))
-                    .foregroundStyle(JingPalette.inkSecondary(scheme))
+            if let app = currentApp, activeRunning || activeQuitting {
+                let lingering = model.quitFailedNames[app.path] ?? []
+                Text(
+                    activeQuitting
+                        ? "正在退出 \(app.name)…"
+                        : (!lingering.isEmpty
+                            ? "\(app.name) 仍在运行 · 可在上方强制退出"
+                            : "\(app.name) 正在运行 · 退出后自动重新核对")
+                )
+                .font(JingType.secondary)
+                .foregroundStyle(JingPalette.inkSecondary(scheme))
+                .lineLimit(1)
+            } else if footerInfo.count == 0 {
+                Text("勾选需要移除的项目")
+                    .font(JingType.secondary)
+                    .foregroundStyle(JingPalette.inkTertiary(scheme))
                     .lineLimit(1)
             } else {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Text(JingFormat.bytes(footerInfo.bytes))
-                        .font(.system(size: 16, weight: .medium))
+                        .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(JingPalette.inkPrimary(scheme))
                         .monospacedDigit()
 
                     Text("已选 \(footerInfo.count) 项\(personalSummarySuffix)")
-                        .font(.system(size: 12))
+                        .font(JingType.secondary)
                         .foregroundStyle(JingPalette.inkSecondary(scheme))
                         .monospacedDigit()
                         .lineLimit(1)
@@ -2402,19 +3108,95 @@ struct UninstallWorkspaceView: View {
 
             Spacer(minLength: 12)
 
-            JingDestructiveHoverButton(footerInfo.ctaLabel, disabled: footerInfo.count == 0 || model.busy) {
-                onRequestApply()
+            if let app = currentApp, activeRunning || activeQuitting {
+                JingCapsuleButton(
+                    activeQuitting ? "正在退出…" : "退出应用以继续卸载",
+                    scale: .large,
+                    prominent: true,
+                    disabled: activeQuitting || model.busy
+                ) {
+                    quitApp(app, inTrash: activeAppIsTrashed, force: false)
+                }
+            } else {
+                JingDestructiveHoverButton(
+                    footerInfo.ctaLabel,
+                    scale: .large,
+                    prominent: true,
+                    disabled: footerInfo.count == 0 || model.busy || currentApp?.path != model.activeUninstallAppPath
+                ) {
+                    onRequestApply()
+                }
             }
         }
         .padding(.leading, 236)
-        .padding(.trailing, 24)
-        .frame(height: 58)
+        .padding(.trailing, 28)
+        .frame(height: 60)
         .background(JingPalette.actionBarFill(scheme))
         .overlay(alignment: .top) {
             Rectangle()
-                .fill(JingPalette.hairline(scheme))
-                .frame(height: 1)
+                .fill(JingTheme.settingsHairline(scheme))
+                .frame(height: 0.5)
         }
+    }
+
+    private func runningAppInlineBanner(for app: JingAppInfo, inTrash: Bool) -> some View {
+        let isQuitting = model.quittingAppID == app.path
+        let lingering = model.quitFailedNames[app.path] ?? []
+
+        return HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(
+                    isQuitting
+                        ? "正在请求退出 \(app.name)，退出后将自动重新核对…"
+                        : (!lingering.isEmpty
+                            ? "\(app.name) 仍在运行，常规退出未完成"
+                            : "\(app.name) 正在运行，请先退出应用后继续卸载")
+                )
+                .font(JingType.rowTitle.weight(lingering.isEmpty ? .regular : .medium))
+                .foregroundStyle(JingPalette.inkPrimary(scheme))
+                .fixedSize(horizontal: false, vertical: true)
+
+                if !lingering.isEmpty {
+                    Text("驻留进程：\(lingering.joined(separator: "、"))。请先保存未完成工作，或选择强制退出。")
+                        .font(JingType.caption)
+                        .foregroundStyle(JingPalette.inkSecondary(scheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 8) {
+                JingCapsuleButton("重新核对", scale: .small, disabled: model.writing) {
+                    reInspectApp(app, inTrash: inTrash)
+                }
+
+                JingCapsuleButton(
+                    isQuitting ? "正在退出…" : "退出应用",
+                    scale: .small,
+                    prominent: true,
+                    disabled: model.busy
+                ) {
+                    quitApp(app, inTrash: inTrash, force: false)
+                }
+
+                if !lingering.isEmpty {
+                    JingDestructiveHoverButton("强制退出", scale: .small, disabled: model.busy) {
+                        quitApp(app, inTrash: inTrash, force: true)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .fill(JingPalette.amberFill(scheme))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .strokeBorder(JingPalette.amberBorder(scheme), lineWidth: 1)
+                )
+        )
     }
 
     private func anatomyInlineBanner(
@@ -2425,14 +3207,14 @@ struct UninstallWorkspaceView: View {
     ) -> some View {
         HStack(spacing: 12) {
             Text(text)
-                .font(.system(size: 12.5))
-                .foregroundStyle(JingPalette.inkPrimary(scheme))
+                .font(JingType.secondary)
+                .foregroundStyle(JingPalette.inkSecondary(scheme))
                 .fixedSize(horizontal: false, vertical: true)
 
             Spacer(minLength: 8)
 
             if let actionTitle, let action {
-                JingCapsuleButton(actionTitle, scale: .small, disabled: model.busy) {
+                JingCapsuleButton(actionTitle, scale: .small, disabled: model.writing) {
                     action()
                 }
             }
@@ -2441,23 +3223,24 @@ struct UninstallWorkspaceView: View {
         .padding(.vertical, 10)
         .background(
             RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .fill(isAmber ? JingPalette.amberFill(scheme) : JingPalette.accentSoft(scheme))
+                .fill(isAmber ? JingPalette.amberFill(scheme) : JingTheme.settingsTrayFill(scheme))
                 .overlay(
                     RoundedRectangle(cornerRadius: 13, style: .continuous)
                         .strokeBorder(
-                            isAmber ? JingPalette.amberBorder(scheme) : JingPalette.accentBorder(scheme),
-                            lineWidth: 1
+                            isAmber ? JingPalette.amberBorder(scheme) : JingTheme.settingsHairline(scheme),
+                            lineWidth: isAmber ? 1 : 0.5
                         )
                 )
         )
     }
 
-    /// Generic per-row reasons that only repeat what the section header already says.
+    /// Generic per-row reasons that only repeat what the section header or inline status already says.
     private static let sectionRedundantReasons: Set<String> = [
         "安全可重建残留 · 默认勾选", "低风险可重建项",
-        "个人资料 · 需手动复核", "按需复核 · 默认不勾选", "建议按需复核", "按需复核",
-        "可重建缓存 · 建议按需复核",
-        "受保护项 · 仅只读展示", "硬保护路径 · 仅只读展示",
+        "个人资料 · 默认勾选移入废纸篓，取消勾选则保留", "按需复核 · 默认不勾选", "建议按需复核", "按需复核",
+        "可重建缓存 · 建议按需复核", "需管理员权限", "需管理员权限 · 仅只读展示",
+        "受保护项 · 仅只读展示", "硬保护路径 · 仅只读展示", "系统受限项 · 仅只读预览",
+        "由 Homebrew 管理 · 卸载时调用 brew uninstall --cask",
     ]
 
     private func anatomySection(
@@ -2476,15 +3259,15 @@ struct UninstallWorkspaceView: View {
         )
         let allSelected = !selectablePaths.isEmpty && selectablePaths.isSubset(of: model.selected)
 
-        return VStack(alignment: .leading, spacing: 8) {
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(title)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(JingType.sectionTitle)
                     .foregroundStyle(JingPalette.inkSecondary(scheme))
 
                 if let note {
                     Text(note)
-                        .font(.system(size: 11.5))
+                        .font(JingType.caption)
                         .foregroundStyle(JingPalette.inkTertiary(scheme))
                         .lineLimit(1)
                 }
@@ -2492,7 +3275,7 @@ struct UninstallWorkspaceView: View {
                 Spacer(minLength: 8)
 
                 if selectablePaths.count >= 2 {
-                    JingQuietTextButton(allSelected ? "取消全选" : "全选", disabled: model.busy) {
+                    JingQuietTextButton(allSelected ? "取消全选" : "全选", subdued: true, disabled: model.writing) {
                         var next = model.selected
                         if allSelected {
                             next.subtract(selectablePaths)
@@ -2500,80 +3283,76 @@ struct UninstallWorkspaceView: View {
                             next.formUnion(selectablePaths)
                         }
                         model.setChoicesForPage(.uninstall, next)
-                        savedChoicesByApp[app.path] = model.selected
                     }
                 }
             }
             .padding(.horizontal, 4)
 
-            JingFlatSettingsTray {
-                VStack(spacing: 0) {
-                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                        if index > 0 {
-                            Rectangle()
-                                .fill(JingTheme.settingsHairline(scheme))
-                                .frame(height: 0.5)
-                                .padding(.leading, 48)
-                        }
-
+            JingFlatSettingsTray(cornerRadius: 14) {
+                VStack(spacing: 2) {
+                    ForEach(rows) { row in
                         let effectiveLocked = row.blocked || modeLocksAppBundle
+                        // Only an actual block or running warning earns a third line.
                         let reasonText: String? = {
                             if isAppBundleSection && isRunning {
-                                return "应用正在运行 · 退出后可移入废纸篓"
+                                return "应用正在运行，退出后可移入废纸篓"
                             }
                             if isAppBundleSection && mode == .dataOnly && !isTrashed && !row.blocked {
-                                return "当前为仅清资料模式 · 保留应用本体"
+                                return "仅清资料模式，保留应用本体"
                             }
-                            if isAppBundleSection {
-                                return nil
-                            }
+                            guard row.blocked else { return nil }
                             let text = JingFormat.cleanRowReasonText(for: row)
                             return Self.sectionRedundantReasons.contains(text) ? nil : text
                         }()
 
                         UninstallAnatomyRowView(
                             row: row,
-                            title: isAppBundleSection ? "\(app.name) 应用本体" : JingFormat.displayTitle(for: row),
+                            title: isAppBundleSection ? (app.path as NSString).lastPathComponent : JingFormat.friendlyCleanTitle(for: row),
                             reasonText: reasonText,
                             isLocked: effectiveLocked,
                             isSelected: !effectiveLocked && model.selected.contains(row.path),
                             isAppBundle: isAppBundleSection,
                             isRunningTag: isAppBundleSection && isRunning,
                             isUserProtected: model.isProtectedByUser(row),
-                            isKeptPersonalData: model.isKeptPersonalData(row),
-                            busy: model.busy,
+                            busy: model.writing,
                             onToggle: {
                                 guard !effectiveLocked else { return }
                                 model.toggle(row)
-                                savedChoicesByApp[app.path] = model.selected
                             },
                             onProtect: {
                                 model.protect(row)
-                                savedChoicesByApp[app.path] = model.selected
                             }
                         )
                     }
                 }
+                .padding(.vertical, 6)
             }
         }
     }
 
     // MARK: Uninstall Selection & State Helpers
 
-    private func isAppRunning(_ app: JingAppInfo) -> Bool {
-        if let rows = model.details[app.path],
-           rows.contains(where: { $0.reason == "running" }) {
-            return true
+    private func isUninstallPersonalRow(_ row: JingRow, appPath: String) -> Bool {
+        guard row.path != appPath, row.group != "app" else { return false }
+        if JingFormat.isPersonalDataRow(row) { return true }
+        if model.isProtectedByUser(row) {
+            return row.group != "cache" && row.group != "log" && row.group != "辅助程序"
         }
-        return !NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID).isEmpty
+        return false
+    }
+
+    private func isAppRunning(_ app: JingAppInfo) -> Bool {
+        model.isAppLiveRunning(app)
+    }
+
+    private func quitApp(_ app: JingAppInfo, inTrash: Bool, force: Bool) {
+        guard !model.writing else { return }
+        let keepBundle = inTrash || (modeByApp[app.path] == .dataOnly)
+        model.quitAndReinspect(app, force: force, keepAppBundle: keepBundle)
     }
 
     private func isAppHomebrew(_ app: JingAppInfo) -> Bool {
-        if let rows = model.details[app.path],
-           rows.contains(where: { $0.reason == "请通过 Homebrew 卸载" || $0.reason == "homebrew" }) {
-            return true
-        }
-        return false
+        model.details[app.path]?.first?.reason == "homebrew"
     }
 
     private func totalBytes(for app: JingAppInfo) -> Int64 {
@@ -2599,50 +3378,32 @@ struct UninstallWorkspaceView: View {
         return raw.isEmpty ? "待核对" : raw
     }
 
-    private func resolvedMode(for app: JingAppInfo, inTrash: Bool, isHomebrew: Bool) -> UninstallMode {
-        if inTrash || isHomebrew { return .dataOnly }
+    private func resolvedMode(for app: JingAppInfo, inTrash: Bool) -> UninstallMode {
+        if inTrash { return .dataOnly }
         return modeByApp[app.path] ?? .full
     }
 
     private func ensureActiveAppInspectedIfNeeded() {
-        guard !model.busy, let app = activeApp else { return }
-        let inTrash = model.trashApps.contains(app)
-        if selectedAppPath != app.path {
-            selectedAppPath = app.path
-        }
-        if model.details[app.path] == nil {
-            let keepBundle = inTrash || (modeByApp[app.path] == .dataOnly)
-            model.selectUninstallApp(app, inTrash: inTrash, keepAppBundle: keepBundle)
-        }
+        guard !model.writing, let app = activeApp else { return }
+        selectApp(app, inTrash: activeAppIsTrashed)
     }
 
     private func selectApp(_ app: JingAppInfo, inTrash: Bool) {
-        guard !model.busy else { return }
-        if let previousPath = selectedAppPath, previousPath != app.path, model.details[previousPath] != nil {
-            savedChoicesByApp[previousPath] = model.selected
-        }
+        guard !model.writing else { return }
+        pendingAppDrop = nil
         selectedAppPath = app.path
         let keepBundle = inTrash || (modeByApp[app.path] == .dataOnly)
-        if model.details[app.path] != nil {
-            if let saved = savedChoicesByApp[app.path] {
-                model.setChoicesForPage(.uninstall, saved)
-            } else {
-                model.applyDefaultSelection(for: app, keepAppBundle: keepBundle)
-            }
-        } else {
-            model.selectUninstallApp(app, inTrash: inTrash, keepAppBundle: keepBundle)
-        }
+        model.selectUninstallApp(app, inTrash: inTrash, keepAppBundle: keepBundle)
     }
 
     private func reInspectApp(_ app: JingAppInfo, inTrash: Bool) {
-        guard !model.busy else { return }
-        savedChoicesByApp[app.path] = nil
+        guard !model.writing else { return }
         let keepBundle = inTrash || (modeByApp[app.path] == .dataOnly)
         model.reinspectUninstallApp(app, inTrash: inTrash, keepAppBundle: keepBundle)
     }
 
     private func handleAppDrop(providers: [NSItemProvider]) -> Bool {
-        guard !model.busy else { return false }
+        guard !model.writing else { return false }
         guard let provider = providers.first(where: { $0.canLoadObject(ofClass: NSURL.self) }) else {
             return false
         }
@@ -2701,7 +3462,7 @@ struct UninstallWorkspaceView: View {
     }
 
     private func openDroppedApp(path: String, resolvedPath: String, bundleID: String?) {
-        guard !model.busy else { return }
+        guard !model.writing else { return }
 
         if let match = resolveDroppedApp(path: path, resolvedPath: resolvedPath, bundleID: bundleID) {
             pendingAppDrop = nil
@@ -2711,22 +3472,22 @@ struct UninstallWorkspaceView: View {
         }
 
         pendingAppDrop = PendingAppDrop(path: path, resolvedPath: resolvedPath, bundleID: bundleID)
-        model.loadApps()
+        showingDetail = true
+        model.loadApps(force: true)
     }
 
-    private func applyModeChange(_ newMode: UninstallMode, for app: JingAppInfo, inTrash: Bool, isHomebrew: Bool) {
-        guard !inTrash, !model.busy else { return }
-        let resolved: UninstallMode = (newMode == .full && isHomebrew) ? .dataOnly : newMode
-        modeByApp[app.path] = resolved
+    private func applyModeChange(_ newMode: UninstallMode, for app: JingAppInfo, inTrash: Bool) {
+        guard !inTrash, !model.writing else { return }
+        modeByApp[app.path] = newMode
+        model.setKeepBundle(newMode == .dataOnly, for: app.path)
         guard let rows = model.details[app.path] else { return }
         var next = model.selected
-        if resolved == .dataOnly {
+        if newMode == .dataOnly {
             next.remove(app.path)
         } else if let appRow = rows.first(where: { $0.path == app.path }), !appRow.blocked {
             next.insert(app.path)
         }
         model.setChoicesForPage(.uninstall, next)
-        savedChoicesByApp[app.path] = model.selected
     }
 }
 
@@ -2754,7 +3515,7 @@ private struct UninstallAppListRow: View {
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(app.name)
-                        .font(.system(size: 13, weight: isSelected ? .medium : .regular))
+                        .font(JingType.body.weight(isSelected ? .medium : .regular))
                         .foregroundStyle(JingPalette.inkPrimary(scheme))
                         .lineLimit(1)
 
@@ -2770,7 +3531,7 @@ private struct UninstallAppListRow: View {
                         Spacer(minLength: 4)
 
                         Text(displaySize)
-                            .font(.system(size: 11.5))
+                            .font(JingType.caption)
                             .foregroundStyle(JingPalette.inkTertiary(scheme))
                             .monospacedDigit()
                     }
@@ -2799,23 +3560,50 @@ private struct UninstallAnatomyRowView: View {
     let isAppBundle: Bool
     let isRunningTag: Bool
     let isUserProtected: Bool
-    let isKeptPersonalData: Bool
     let busy: Bool
     let onToggle: () -> Void
     let onProtect: () -> Void
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovering = false
 
     private var canToggleProtect: Bool {
         !isAppBundle && (!row.blocked || isUserProtected || row.reason == "已加入保护清单")
     }
 
+    @ViewBuilder
+    private var microStatus: some View {
+        if isRunningTag {
+            Text("运行中")
+                .font(JingType.micro)
+                .foregroundStyle(JingPalette.amberText(scheme))
+        } else if isUserProtected {
+            Text("已保留")
+                .font(JingType.micro)
+                .foregroundStyle(JingPalette.inkSecondary(scheme))
+        } else if !isLocked && JingFormat.requiresAdmin(row) {
+            Text("需管理员权限")
+                .font(JingType.micro)
+                .foregroundStyle(JingPalette.inkTertiary(scheme))
+        } else if row.blocked {
+            let status = JingFormat.blockedMicroStatus(for: row, isUserProtected: isUserProtected)
+            Text(status.label)
+                .font(JingType.micro)
+                .foregroundStyle(status.isWarning ? JingPalette.amberText(scheme) : JingPalette.inkTertiary(scheme))
+        } else if isAppBundle {
+            Text(row.reason == "homebrew" ? "应用本体 · Homebrew" : "应用本体")
+                .font(JingType.micro)
+                .foregroundStyle(JingPalette.inkTertiary(scheme))
+        }
+    }
+
     var body: some View {
         HStack(spacing: 12) {
             JingCheckButton(
                 state: isLocked ? .locked : (isSelected ? .checked : .unchecked),
-                accessibilityTitle: title
+                accessibilityTitle: title,
+                size: 14.5
             ) {
                 onToggle()
             }
@@ -2826,35 +3614,34 @@ private struct UninstallAnatomyRowView: View {
                     onToggle()
                 }
             } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(title)
-                            .font(.system(size: 13.5, weight: .regular))
-                            .foregroundStyle(isLocked ? JingPalette.inkSecondary(scheme) : JingPalette.inkPrimary(scheme))
+                            .font(JingType.rowTitle)
+                            .foregroundStyle(
+                                isLocked
+                                    ? JingPalette.inkTertiary(scheme)
+                                    : JingPalette.inkPrimary(scheme).opacity(0.88)
+                            )
                             .lineLimit(1)
                             .truncationMode(.middle)
 
-                        if isRunningTag {
-                            JingTag("应用正在运行", style: .amber)
-                        }
-                        if isUserProtected {
-                            JingTag("已设为保留", style: .jade)
-                        } else if isKeptPersonalData {
-                            JingTag("上次已保留", style: .jade)
-                        }
+                        microStatus
                     }
 
                     Text(JingFormat.prettyPath(row.path))
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .foregroundStyle(JingPalette.inkTertiary(scheme))
+                        .font(JingType.monoPath)
+                        .foregroundStyle(JingPalette.inkTertiary(scheme).opacity(0.82))
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .help(row.path)
 
                     if let reasonText {
                         Text(reasonText)
-                            .font(.system(size: 12))
-                            .foregroundStyle(JingPalette.inkSecondary(scheme))
+                            .font(JingType.micro)
+                            .foregroundStyle(
+                                isRunningTag ? JingPalette.amberText(scheme) : JingPalette.inkTertiary(scheme)
+                            )
                             .lineLimit(1)
                     }
                 }
@@ -2864,27 +3651,64 @@ private struct UninstallAnatomyRowView: View {
             .buttonStyle(.plain)
             .disabled(busy || isLocked)
 
-            HStack(spacing: 8) {
-                if canToggleProtect {
-                    JingKeepButton(isKept: isUserProtected, busy: busy, visible: hovering) {
-                        onProtect()
-                    }
-                }
-
-                JingRevealButton(path: row.path, visible: hovering)
-
+            HStack(spacing: 6) {
                 Text(JingFormat.bytes(row.bytes))
-                    .font(.system(size: 12.5, weight: .regular))
+                    .font(JingType.secondary)
                     .foregroundStyle(JingPalette.inkSecondary(scheme))
                     .monospacedDigit()
-                    .frame(minWidth: 68, alignment: .trailing)
+                    .frame(minWidth: 64, alignment: .trailing)
+
+                HStack(spacing: 2) {
+                    if canToggleProtect {
+                        JingRowIconButton(
+                            systemImage: isUserProtected ? "shield.fill" : "shield",
+                            label: isUserProtected ? "取消保留" : "加入保留名单",
+                            activeTint: isUserProtected ? JingPalette.inkPrimary(scheme).opacity(0.76) : nil,
+                            visible: hovering || isUserProtected
+                        ) {
+                            onProtect()
+                        }
+                        .disabled(busy)
+                    } else {
+                        Color.clear.frame(width: 24, height: 24)
+                    }
+
+                    JingRowIconButton(
+                        systemImage: "folder",
+                        label: "在访达中显示",
+                        visible: hovering
+                    ) {
+                        revealPathInFinder(row.path)
+                    }
+                }
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .frame(minHeight: 48)
-        .background(hovering && !isLocked ? JingPalette.rowHover(scheme) : Color.clear)
+        .padding(.vertical, 8)
+        .frame(minHeight: 46)
+        .background(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(hovering && !isLocked ? JingPalette.rowHover(scheme) : Color.clear)
+                .padding(.horizontal, 6)
+        )
+        .contentShape(Rectangle())
         .onHover { hovering = $0 }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovering)
+        .contextMenu {
+            Button("在访达中显示") {
+                revealPathInFinder(row.path)
+            }
+            Button("复制路径") {
+                copyTextToPasteboard(row.path)
+            }
+            if canToggleProtect {
+                Divider()
+                Button(isUserProtected ? "取消保留" : "加入保留名单") {
+                    onProtect()
+                }
+                .disabled(busy)
+            }
+        }
     }
 }
 
@@ -2895,6 +3719,7 @@ struct ConfirmActionSheet: View {
     let page: JingPage
     let summary: JingSelectionSummary
     let keptPersonalCount: Int
+    var requiresAdminAuth: Bool = false
     let retryableResults: [JingResult]
     let busy: Bool
     let onCancel: () -> Void
@@ -2909,7 +3734,7 @@ struct ConfirmActionSheet: View {
         case .apply:
             switch page {
             case .clean:
-                return "确认移入废纸篓"
+                return "确认永久删除"
             case .uninstall:
                 if let single = summary.affectedApps.first, summary.affectedApps.count == 1 {
                     return summary.appBundleCount > 0 ? "确认卸载 \(single.name)" : "确认清理 \(single.name) 所选资料"
@@ -2927,47 +3752,113 @@ struct ConfirmActionSheet: View {
         intent == .retry ? retryableResults.count : summary.count
     }
 
+    private var isHomebrewUninstall: Bool {
+        intent == .apply && page == .uninstall && summary.homebrewBundleCount > 0
+    }
+
     private var confirmButtonTitle: String {
         switch intent {
         case .retry:
             return "确认重试（\(retryableResults.count)）"
         case .apply:
-            return "确认移入废纸篓"
+            if page == .clean {
+                return "永久删除"
+            }
+            return isHomebrewUninstall ? "通过 Homebrew 卸载" : "确认移入废纸篓"
+        }
+    }
+
+    private var homebrewApplySummaryText: String {
+        let trashedCount = max(0, summary.count - summary.homebrewBundleCount)
+        if summary.appBundleCount == summary.homebrewBundleCount && summary.dataRowCount > 0 {
+            return "即将通过 Homebrew 卸载应用本体，并将所选 \(summary.dataRowCount) 项残留移入废纸篓（共涉及 \(summary.formattedBytes)，废纸篓内文件清空后释放空间）。"
+        }
+        if trashedCount == 0 {
+            return "即将通过 Homebrew 直接卸载应用本体，预计释放 \(summary.formattedBytes)。"
+        }
+        return "即将通过 Homebrew 卸载 \(summary.homebrewBundleCount) 个应用本体，并将其余 \(trashedCount) 项移入废纸篓（共涉及 \(summary.formattedBytes)，废纸篓内文件清空后释放空间）。"
+    }
+
+    private var safetyNoticeText: String {
+        if page == .clean {
+            return "清理前会自动核对路径安全，确认后将直接删除，无法从废纸篓恢复。"
+        }
+        if isHomebrewUninstall {
+            return "卸载前会自动核对路径安全，应用主体将交由 Homebrew 卸载，关联残留移入废纸篓。"
+        }
+        return "卸载前会自动核对路径安全，所选项目将移入废纸篓，可随时放回。"
+    }
+
+    private var neutralNoticeBackground: some View {
+        RoundedRectangle(cornerRadius: 11, style: .continuous)
+            .fill(JingTheme.settingsTrayFill(scheme))
+            .overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .strokeBorder(JingTheme.settingsHairline(scheme), lineWidth: 0.5)
+            )
+    }
+
+    /// Destructive confirmations never bind Return, so a stray keypress cannot delete or trash files.
+    @ViewBuilder
+    private var confirmButton: some View {
+        JingDestructiveHoverButton(
+            confirmButtonTitle,
+            scale: .regular,
+            prominent: true,
+            disabled: busy || totalCount == 0
+        ) {
+            onConfirm()
         }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(titleText)
-                .font(.system(size: 18, weight: .medium))
+                .font(JingType.sheetTitle)
                 .foregroundStyle(JingPalette.inkPrimary(scheme))
                 .monospacedDigit()
 
             if intent == .retry {
-                Text("将仅对标记为可重试的 \(retryableResults.count) 项再次执行移入废纸篓。请先确认占用应用已退出且权限已就绪。")
-                    .font(.system(size: 13))
+                Text(
+                    page == .clean
+                        ? "将再次删除 \(retryableResults.count) 个可重试项目，请先退出占用它们的应用。"
+                        : "将再次把 \(retryableResults.count) 个可重试项目移入废纸篓，请先退出占用它们的应用。"
+                )
+                    .font(JingType.body)
                     .foregroundStyle(JingPalette.inkSecondary(scheme))
                     .fixedSize(horizontal: false, vertical: true)
-            } else {
-                Text("即将移入废纸篓 \(summary.count) 项，预计释放 \(summary.formattedBytes)。")
-                    .font(.system(size: 13))
+            } else if page == .clean {
+                Text("将删除 \(summary.count) 项，释放约 \(summary.formattedBytes)。")
+                    .font(JingType.body)
                     .foregroundStyle(JingPalette.inkSecondary(scheme))
                     .monospacedDigit()
+            } else if isHomebrewUninstall {
+                Text(homebrewApplySummaryText)
+                    .font(JingType.body)
+                    .foregroundStyle(JingPalette.inkSecondary(scheme))
+                    .monospacedDigit()
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("将 \(summary.count) 项（共 \(summary.formattedBytes)）移入废纸篓，清空废纸篓后释放空间。")
+                    .font(JingType.body)
+                    .foregroundStyle(JingPalette.inkSecondary(scheme))
+                    .monospacedDigit()
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             if !previewPaths.isEmpty {
-                ZenTray {
+                ZenTray(cornerRadius: 12) {
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(previewPaths, id: \.self) { path in
                             Text(JingFormat.prettyPath(path))
-                                .font(.system(size: 11, design: .monospaced))
+                                .font(JingType.monoPath)
                                 .foregroundStyle(JingPalette.inkSecondary(scheme))
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                         }
                         if totalCount > previewPaths.count {
-                            Text("以及其他 \(totalCount - previewPaths.count) 项路径")
-                                .font(.system(size: 11))
+                            Text("另有 \(totalCount - previewPaths.count) 项")
+                                .font(JingType.micro)
                                 .foregroundStyle(JingPalette.inkTertiary(scheme))
                                 .monospacedDigit()
                         }
@@ -2978,29 +3869,42 @@ struct ConfirmActionSheet: View {
                 }
             }
 
-            Text("执行前复核文件身份（dev:ino），仅移入废纸篓，不会清空废纸篓。")
-                .font(.system(size: 12))
+            Text(safetyNoticeText)
+                .font(JingType.secondary)
                 .foregroundStyle(JingPalette.inkSecondary(scheme))
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 12)
-                .padding(.vertical, 9)
+                .padding(.vertical, 10)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .fill(JingPalette.accentSoft(scheme))
-                )
+                .background(neutralNoticeBackground)
+
+            if requiresAdminAuth {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "lock.shield")
+                        .font(JingType.secondary)
+                        .foregroundStyle(JingPalette.inkTertiary(scheme))
+                        .padding(.top, 1)
+
+                    Text("包含需管理员权限的项目，确认后会请求 macOS 授权。")
+                        .font(JingType.secondary)
+                        .foregroundStyle(JingPalette.inkSecondary(scheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(neutralNoticeBackground)
+            }
 
             if keptPersonalCount > 0 {
-                Text("未勾选的 \(keptPersonalCount) 项个人资料将保持原位，下次默认保留。")
-                    .font(.system(size: 12))
+                Text("未勾选的 \(keptPersonalCount) 项个人资料将保留原位。")
+                    .font(JingType.secondary)
                     .foregroundStyle(JingPalette.inkSecondary(scheme))
                     .monospacedDigit()
                     .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
+                    .padding(.vertical, 10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .fill(JingPalette.accentSoft(scheme))
-                    )
+                    .background(neutralNoticeBackground)
             }
 
             HStack(spacing: 10) {
@@ -3010,12 +3914,9 @@ struct ConfirmActionSheet: View {
                 }
                 .keyboardShortcut(.cancelAction)
 
-                JingDestructiveHoverButton(confirmButtonTitle, scale: .regular, disabled: busy || totalCount == 0) {
-                    onConfirm()
-                }
-                .keyboardShortcut(.defaultAction)
+                confirmButton
             }
-            .padding(.top, 4)
+            .padding(.top, 6)
         }
         .padding(24)
         .frame(width: 424)
@@ -3041,6 +3942,8 @@ struct ResultsReceiptOverlay: View {
     let busy: Bool
     let writing: Bool
     let progress: String
+    let appliedBytes: Int64
+    let fullDiskAccessGranted: Bool
     let onRequestRetry: () -> Void
     let onRescan: () -> Void
     let onOpenPermissions: () -> Void
@@ -3051,6 +3954,14 @@ struct ResultsReceiptOverlay: View {
     @Environment(\.colorScheme) private var scheme
     @State private var activeTab: ReceiptFilterTab = .all
     @State private var copiedToken: String?
+
+    private var deletedItems: [JingResult] {
+        results.filter { ReceiptCategory.from($0) == .deleted }
+    }
+
+    private var uninstalledItems: [JingResult] {
+        results.filter { ReceiptCategory.from($0) == .uninstalled }
+    }
 
     private var trashedItems: [JingResult] {
         results.filter { ReceiptCategory.from($0) == .trashed }
@@ -3073,6 +3984,8 @@ struct ResultsReceiptOverlay: View {
         case .all: return results
         case .failed: return failedItems
         case .skipped: return skippedItems
+        case .deleted: return deletedItems
+        case .uninstalled: return uninstalledItems
         case .trashed: return trashedItems
         }
     }
@@ -3081,14 +3994,113 @@ struct ResultsReceiptOverlay: View {
         JingFormat.groupResultsByReason(visibleResults)
     }
 
+    private var inFlight: Bool {
+        writing && results.isEmpty
+    }
+
+    private var allSucceeded: Bool {
+        !results.isEmpty && failedItems.isEmpty && skippedItems.isEmpty
+    }
+
     private var headlineTitle: String {
+        if inFlight {
+            if progress.contains("永久清理") || progress.contains("永久删除") {
+                return "正在永久清理…"
+            }
+            return progress.contains("卸载") ? "正在执行卸载…" : "正在移入废纸篓…"
+        }
         if !failedItems.isEmpty {
             return "处理结束，\(failedItems.count) 项未成功"
         }
         if !skippedItems.isEmpty {
-            return "已移入废纸篓 \(trashedItems.count) 项，\(skippedItems.count) 项按规则跳过"
+            if !deletedItems.isEmpty {
+                return "已永久删除 \(deletedItems.count) 项，\(skippedItems.count) 项按规则跳过"
+            }
+            if !uninstalledItems.isEmpty && !trashedItems.isEmpty {
+                return "已通过 Homebrew 卸载 \(uninstalledItems.count) 项、移入废纸篓 \(trashedItems.count) 项，\(skippedItems.count) 项按规则跳过"
+            }
+            if !uninstalledItems.isEmpty {
+                return "已通过 Homebrew 卸载 \(uninstalledItems.count) 项，\(skippedItems.count) 项按规则跳过"
+            }
+            if !trashedItems.isEmpty {
+                return "已移入废纸篓 \(trashedItems.count) 项，\(skippedItems.count) 项按规则跳过"
+            }
+            return "已按规则跳过 \(skippedItems.count) 项"
+        }
+        if !deletedItems.isEmpty {
+            return "已永久删除 \(deletedItems.count) 项"
+        }
+        if !uninstalledItems.isEmpty && !trashedItems.isEmpty {
+            return "已通过 Homebrew 卸载 \(uninstalledItems.count) 项，移入废纸篓 \(trashedItems.count) 项"
+        }
+        if !uninstalledItems.isEmpty {
+            return "已通过 Homebrew 卸载 \(uninstalledItems.count) 项"
         }
         return "已移入废纸篓 \(trashedItems.count) 项"
+    }
+
+    /// Only suggest permissions when one is actually missing and something hit a TCC-style denial.
+    private var needsPermissionHint: Bool {
+        guard !fullDiskAccessGranted else { return false }
+        let tcc: Set<String> = ["permissiondenied", "permission_denied", "eacces", "eperm", "denied"]
+        return results.contains { tcc.contains($0.reason.lowercased()) }
+    }
+
+    private var categoryCount: Int {
+        [deletedItems, uninstalledItems, trashedItems, skippedItems, failedItems].filter { !$0.isEmpty }.count
+    }
+
+    private var headlineSubtitle: String {
+        if inFlight {
+            return "请稍候，完成后会在这里显示结果。"
+        }
+        let hasDeleted = !deletedItems.isEmpty
+        let hasUninstalled = !uninstalledItems.isEmpty
+        let hasTrashed = !trashedItems.isEmpty
+        if allSucceeded {
+            if hasDeleted {
+                return appliedBytes > 0
+                    ? "已释放 \(JingFormat.bytes(appliedBytes))，所选项目已永久移除。"
+                    : "所选项目已永久移除。"
+            }
+            if hasUninstalled && hasTrashed {
+                return appliedBytes > 0
+                    ? "共处理 \(JingFormat.bytes(appliedBytes))：应用已由 Homebrew 卸载，关联残留已移入废纸篓（清空后释放空间，可随时放回）。"
+                    : "应用已由 Homebrew 卸载，关联残留已移入废纸篓，可随时放回。"
+            }
+            if hasUninstalled {
+                return appliedBytes > 0
+                    ? "已释放约 \(JingFormat.bytes(appliedBytes))，应用已由 Homebrew 卸载。"
+                    : "应用已由 Homebrew 卸载。"
+            }
+            if appliedBytes > 0 {
+                return "已将 \(JingFormat.bytes(appliedBytes)) 移入废纸篓，清空废纸篓后释放空间，可随时放回。"
+            }
+            return "所选项目已移入废纸篓，可随时放回。"
+        }
+        if hasDeleted {
+            return "部分项目已永久移除，其余原因见下方。"
+        }
+        if hasUninstalled && hasTrashed {
+            return "应用已由 Homebrew 卸载，其余原因见下方。"
+        }
+        if hasTrashed {
+            return "部分项目已移入废纸篓，其余原因见下方。"
+        }
+        if hasUninstalled {
+            return "应用已由 Homebrew 卸载，其余原因见下方。"
+        }
+        return "未移除任何项目，原因见下方。"
+    }
+
+    private func markCopied(_ key: String) {
+        copiedToken = key
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.8))
+            if copiedToken == key {
+                copiedToken = nil
+            }
+        }
     }
 
     var body: some View {
@@ -3096,13 +4108,14 @@ struct ResultsReceiptOverlay: View {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(headlineTitle)
-                        .font(.system(size: 18, weight: .medium))
+                        .font(JingType.sheetTitle)
                         .foregroundStyle(JingPalette.inkPrimary(scheme))
                         .monospacedDigit()
 
-                    Text("已完成文件身份复核并通过访达移入废纸篓，随时可在废纸篓中「放回原处」。")
-                        .font(.system(size: 12.5))
+                    Text(headlineSubtitle)
+                        .font(JingType.rowTitle)
                         .foregroundStyle(JingPalette.inkSecondary(scheme))
+                        .monospacedDigit()
                 }
 
                 Spacer(minLength: 8)
@@ -3114,7 +4127,8 @@ struct ResultsReceiptOverlay: View {
                 }
             }
 
-            // Filter pills
+            // Filter pills: only useful when outcomes are mixed
+            if !allSucceeded && categoryCount > 1 {
             HStack(spacing: 6) {
                 receiptFilterButton("全部 \(results.count)", tab: .all)
                 if !failedItems.isEmpty {
@@ -3123,20 +4137,27 @@ struct ResultsReceiptOverlay: View {
                 if !skippedItems.isEmpty {
                     receiptFilterButton("已跳过 \(skippedItems.count)", tab: .skipped)
                 }
+                if !deletedItems.isEmpty {
+                    receiptFilterButton("已删除 \(deletedItems.count)", tab: .deleted)
+                }
+                if !uninstalledItems.isEmpty {
+                    receiptFilterButton("已卸载 \(uninstalledItems.count)", tab: .uninstalled)
+                }
                 if !trashedItems.isEmpty {
                     receiptFilterButton("已移入 \(trashedItems.count)", tab: .trashed)
                 }
                 Spacer()
             }
             .monospacedDigit()
+            }
 
             if let message, !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.circle")
-                        .font(.system(size: 12.5))
+                        .font(JingType.rowTitle)
                         .foregroundStyle(JingPalette.amberText(scheme))
                     Text(message)
-                        .font(.system(size: 12))
+                        .font(JingType.secondary)
                         .foregroundStyle(JingPalette.inkPrimary(scheme))
                         .lineLimit(2)
                     Spacer()
@@ -3152,9 +4173,22 @@ struct ResultsReceiptOverlay: View {
                 )
             }
 
-            if reasonGroups.isEmpty {
+            if inFlight {
+                VStack(spacing: 14) {
+                    ZenInkSweepIndicator(width: 220)
+                    Text(progress.isEmpty ? "正在逐项处理…" : progress)
+                        .font(JingType.body)
+                        .foregroundStyle(JingPalette.inkSecondary(scheme))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 28)
+            } else if allSucceeded {
+                EmptyView()
+            } else if reasonGroups.isEmpty {
                 Text("当前分类下没有项目")
-                    .font(.system(size: 12.5))
+                    .font(JingType.rowTitle)
                     .foregroundStyle(JingPalette.inkTertiary(scheme))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 24)
@@ -3176,10 +4210,12 @@ struct ResultsReceiptOverlay: View {
             }
 
             HStack(spacing: 10) {
-                if busy {
-                    ProgressView().controlSize(.small)
-                    Text(progress.isEmpty ? "正在处理并核对结果…" : progress)
-                        .font(.system(size: 12.5))
+                if inFlight {
+                    Spacer()
+                } else if busy {
+                    ZenInkRippleSpinner(size: 14)
+                    Text(progress.isEmpty ? "正在处理…" : progress)
+                        .font(JingType.rowTitle)
                         .foregroundStyle(JingPalette.inkSecondary(scheme))
                         .lineLimit(1)
                     Spacer()
@@ -3189,9 +4225,17 @@ struct ResultsReceiptOverlay: View {
                         }
                     }
                 } else {
-                    if !failedItems.isEmpty || !skippedItems.isEmpty {
-                        JingCapsuleButton("开启权限") {
+                    if needsPermissionHint {
+                        JingCapsuleButton("开启完全磁盘访问") {
                             onOpenPermissions()
+                        }
+                    }
+
+                    if allSucceeded && !trashedItems.isEmpty {
+                        JingCapsuleButton("打开废纸篓") {
+                            NSWorkspace.shared.open(
+                                FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash")
+                            )
                         }
                     }
 
@@ -3201,7 +4245,7 @@ struct ResultsReceiptOverlay: View {
                         JingCapsuleButton("重试可恢复项（\(retryableItems.count)）") {
                             onRequestRetry()
                         }
-                    } else {
+                    } else if !allSucceeded {
                         JingCapsuleButton("重新扫描") {
                             onRescan()
                         }
@@ -3236,6 +4280,15 @@ struct ResultsReceiptOverlay: View {
         .onChange(of: skippedItems.count) { _, count in
             if activeTab == .skipped && count == 0 { activeTab = .all }
         }
+        .onChange(of: deletedItems.count) { _, count in
+            if activeTab == .deleted && count == 0 { activeTab = .all }
+        }
+        .onChange(of: uninstalledItems.count) { _, count in
+            if activeTab == .uninstalled && count == 0 { activeTab = .all }
+        }
+        .onChange(of: trashedItems.count) { _, count in
+            if activeTab == .trashed && count == 0 { activeTab = .all }
+        }
     }
 
     private func receiptFilterButton(_ title: String, tab: ReceiptFilterTab) -> some View {
@@ -3244,7 +4297,7 @@ struct ResultsReceiptOverlay: View {
             activeTab = tab
         } label: {
             Text(title)
-                .font(.system(size: 11.5, weight: isActive ? .medium : .regular))
+                .font(JingType.caption.weight(isActive ? .medium : .regular))
                 .foregroundStyle(isActive ? JingPalette.inkPrimary(scheme) : JingPalette.inkSecondary(scheme))
                 .padding(.horizontal, 10)
                 .frame(height: 24)
@@ -3253,7 +4306,7 @@ struct ResultsReceiptOverlay: View {
                         .fill(isActive ? JingPalette.rowSelected(scheme) : JingPalette.pillFill(scheme))
                         .overlay(
                             Capsule()
-                                .strokeBorder(isActive ? JingPalette.accentBorder(scheme) : JingPalette.pillBorder(scheme), lineWidth: 1)
+                                .strokeBorder(isActive ? JingPalette.inkFocusBorder(scheme) : JingPalette.pillBorder(scheme), lineWidth: isActive ? 0.75 : 1)
                         )
                 )
         }
@@ -3270,26 +4323,31 @@ struct ResultsReceiptOverlay: View {
                         JingTag("失败", style: .amber)
                     case .skipped:
                         JingTag("已跳过", style: .amber)
+                    case .deleted:
+                        JingTag("已删除", style: .neutral)
+                    case .uninstalled:
+                        JingTag("已卸载", style: .neutral)
                     case .trashed:
-                        JingTag("已移入", style: .jade)
+                        JingTag("已移入", style: .neutral)
                     }
 
                     Text(group.reasonTitle)
-                        .font(.system(size: 12.5, weight: .medium))
+                        .font(JingType.rowTitle.weight(.medium))
+                        .help(group.reasonTitle)
                         .foregroundStyle(JingPalette.inkPrimary(scheme))
                         .lineLimit(1)
 
                     Text("\(group.items.count) 项")
-                        .font(.system(size: 11.5))
+                        .font(JingType.caption)
                         .foregroundStyle(JingPalette.inkTertiary(scheme))
                         .monospacedDigit()
 
                     Spacer()
 
                     if group.items.count > 1 {
-                        JingCapsuleButton(copiedToken == groupCopyKey ? "已复制" : "复制本组路径", scale: .small) {
+                        JingQuietTextButton(copiedToken == groupCopyKey ? "已复制" : "复制本组路径", subdued: true) {
                             copyTextToPasteboard(group.items.map(\.path).joined(separator: "\n"))
-                            copiedToken = groupCopyKey
+                            markCopied(groupCopyKey)
                         }
                     }
                 }
@@ -3310,7 +4368,7 @@ struct ResultsReceiptOverlay: View {
 
         return HStack(spacing: 8) {
             Text(JingFormat.prettyPath(item.path))
-                .font(.system(size: 11.5, design: .monospaced))
+                .font(JingType.monoPath)
                 .foregroundStyle(JingPalette.inkSecondary(scheme))
                 .lineLimit(1)
                 .truncationMode(.middle)
@@ -3323,21 +4381,26 @@ struct ResultsReceiptOverlay: View {
 
             Spacer(minLength: 6)
 
-            JingCapsuleButton(copiedToken == rowCopyKey ? "已复制" : "复制路径", scale: .small) {
-                copyTextToPasteboard(item.path)
-                copiedToken = rowCopyKey
-            }
-
-            if surviving {
-                JingCircleIconButton(
-                    systemImage: "arrow.up.forward.square",
-                    label: "在访达中定位文件",
-                    size: 22
+            HStack(spacing: 2) {
+                let copied = copiedToken == rowCopyKey
+                JingRowIconButton(
+                    systemImage: copied ? "checkmark" : "doc.on.doc",
+                    label: copied ? "已复制" : "复制路径",
+                    activeTint: copied ? JingPalette.inkPrimary(scheme) : nil
                 ) {
-                    locateSurvivingFile(item.path)
+                    copyTextToPasteboard(item.path)
+                    markCopied(rowCopyKey)
+                }
+
+                if surviving {
+                    JingRowIconButton(systemImage: "folder", label: "在访达中定位文件") {
+                        locateSurvivingFile(item.path)
+                    }
+                } else {
+                    Color.clear.frame(width: 24, height: 24)
                 }
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 2)
     }
 }

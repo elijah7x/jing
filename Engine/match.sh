@@ -11,7 +11,7 @@ match_apps_by_name() {
             hit=$row
             break
         done
-        if [[ -z $hit || -L $wanted ]] || mole_identity_in_list "$hit" "${selected_apps[@]+"${selected_apps[@]}"}"; then
+        if [[ -z $hit ]] || mole_identity_in_list "$hit" "${selected_apps[@]+"${selected_apps[@]}"}"; then
             echo 'Missing, repeated or ineligible app. Run jing uninstall --list again.' >&2
             selected_apps=()
             return 0

@@ -6,6 +6,34 @@ import SwiftUI
 
 extension Notification.Name {
     static let jingOpenSettings = Notification.Name("com.elijah7x.Jing.openSettings")
+    static let jingSwitchToClean = Notification.Name("com.elijah7x.Jing.switchToClean")
+    static let jingSwitchToUninstall = Notification.Name("com.elijah7x.Jing.switchToUninstall")
+    static let jingTriggerRescan = Notification.Name("com.elijah7x.Jing.triggerRescan")
+    static let jingTriggerSearch = Notification.Name("com.elijah7x.Jing.triggerSearch")
+}
+
+@MainActor
+@Observable
+final class JingCommandState {
+    static let shared = JingCommandState()
+    var canSwitchPages: Bool = true
+    var canRescan: Bool = false
+    var canSearch: Bool = false
+    var activePage: JingPage = .clean
+}
+
+enum JingType {
+    static let display: Font = .system(size: 24, weight: .semibold)
+    static let sheetTitle: Font = .system(size: 18, weight: .semibold)
+    static let groupTitle: Font = .system(size: 14.5, weight: .medium)
+    static let sectionTitle: Font = .system(size: 13.5, weight: .semibold)
+    static let settingTitle: Font = .system(size: 13.5, weight: .medium)
+    static let body: Font = .system(size: 13, weight: .regular)
+    static let rowTitle: Font = .system(size: 12.5, weight: .regular)
+    static let secondary: Font = .system(size: 12, weight: .regular)
+    static let caption: Font = .system(size: 11.5, weight: .regular)
+    static let micro: Font = .system(size: 11, weight: .regular)
+    static let monoPath: Font = .system(size: 11, design: .monospaced)
 }
 
 @MainActor
@@ -189,8 +217,6 @@ struct JingWindowConfigurator: NSViewRepresentable {
                 return
             }
 
-            JingTitlebarMetrics.shared.capture(from: window)
-
             let windowID = ObjectIdentifier(window)
             let desiredBackground = NSColor.white.withAlphaComponent(0.000001)
             let needsUpdate = configuredWindowID != windowID
@@ -219,38 +245,7 @@ struct JingWindowConfigurator: NSViewRepresentable {
             window.isMovableByWindowBackground = false
             window.autorecalculatesKeyViewLoop = true
             window.invalidateShadow()
-            JingTitlebarMetrics.shared.capture(from: window)
         }
-    }
-}
-
-/// Live traffic-light geometry so titlebar-row controls (gear, back) share one optical row
-/// and mirror the close button's inset on the trailing edge.
-@MainActor
-@Observable
-final class JingTitlebarMetrics {
-    static let shared = JingTitlebarMetrics()
-
-    /// Vertical centre of the traffic lights, measured from the window's top edge.
-    private(set) var rowCenterY: CGFloat = 14
-    /// Horizontal centre of the close button, measured from the window's leading edge.
-    private(set) var closeCenterX: CGFloat = 14
-    /// Trailing edge of the zoom button, measured from the window's leading edge.
-    private(set) var zoomMaxX: CGFloat = 68
-
-    func capture(from window: NSWindow) {
-        guard let close = window.standardWindowButton(.closeButton),
-              let zoom = window.standardWindowButton(.zoomButton) else { return }
-        let height = window.frame.height
-        let closeRect = close.convert(close.bounds, to: nil)
-        let zoomRect = zoom.convert(zoom.bounds, to: nil)
-        guard closeRect.width > 0, height > 0 else { return }
-        let centerY = (height - closeRect.midY).rounded()
-        let centerX = closeRect.midX.rounded()
-        let maxX = zoomRect.maxX.rounded()
-        if abs(centerY - rowCenterY) > 0.5 { rowCenterY = centerY }
-        if abs(centerX - closeCenterX) > 0.5 { closeCenterX = centerX }
-        if abs(maxX - zoomMaxX) > 0.5 { zoomMaxX = maxX }
     }
 }
 
@@ -371,15 +366,27 @@ enum JingTheme {
     }
 
     static func inkPrimary(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? srgb(232, 238, 245, 0.90) : srgb(50, 62, 76, 0.88)
+        scheme == .dark ? srgb(236, 241, 247, 0.95) : srgb(38, 48, 60, 0.94)
     }
 
     static func inkSecondary(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? srgb(168, 182, 198, 0.74) : srgb(92, 106, 122, 0.78)
+        scheme == .dark ? srgb(184, 196, 210, 0.84) : srgb(72, 86, 102, 0.88)
     }
 
     static func inkTertiary(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? srgb(132, 148, 164, 0.56) : srgb(124, 138, 152, 0.68)
+        scheme == .dark ? srgb(150, 164, 180, 0.68) : srgb(100, 114, 130, 0.80)
+    }
+
+    static func inkControlFill(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? srgb(234, 240, 248, 0.90) : srgb(34, 42, 54, 0.90)
+    }
+
+    static func inkControlForeground(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? srgb(20, 26, 34, 0.96) : srgb(248, 250, 253, 0.98)
+    }
+
+    static func inkFocusBorder(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color.white.opacity(0.28) : srgb(34, 44, 58, 0.28)
     }
 
     static func accent(_ scheme: ColorScheme) -> Color {
@@ -399,15 +406,15 @@ enum JingTheme {
     }
 
     static func jadeBg(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? srgb(58, 184, 126, 0.12) : srgb(38, 146, 96, 0.085)
+        settingsIconTileFill(scheme)
     }
 
     static func jadeBorder(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? srgb(58, 184, 126, 0.24) : srgb(38, 146, 96, 0.20)
+        settingsHairline(scheme)
     }
 
     static func jadeText(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? srgb(132, 220, 178, 0.90) : srgb(34, 118, 80, 0.88)
+        inkSecondary(scheme)
     }
 
     static func amberBg(_ scheme: ColorScheme) -> Color {
@@ -549,7 +556,7 @@ enum JingTheme {
     }
 
     static func rowSelected(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? srgb(108, 178, 248, 0.13) : srgb(68, 142, 228, 0.095)
+        scheme == .dark ? Color.white.opacity(0.11) : srgb(30, 40, 54, 0.085)
     }
 
     static func hairline(_ scheme: ColorScheme) -> Color {
@@ -571,10 +578,6 @@ enum JingTheme {
 
     static func pillBorder(_ scheme: ColorScheme) -> Color {
         scheme == .dark ? Color.white.opacity(0.075) : srgb(36, 54, 74, 0.065)
-    }
-
-    fileprivate static func jadeHoverFill(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? srgb(58, 184, 126, 0.18) : srgb(38, 146, 96, 0.14)
     }
 
     fileprivate static func prominentFill(_ scheme: ColorScheme, hovered: Bool) -> Color {
@@ -623,6 +626,14 @@ enum JingTheme {
 
     fileprivate static func dangerHoverText(_ scheme: ColorScheme) -> Color {
         scheme == .dark ? srgb(255, 160, 160, 0.92) : srgb(176, 46, 46, 0.90)
+    }
+
+    fileprivate static func dangerSolidHoverFill(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? srgb(218, 86, 86, 0.94) : srgb(178, 52, 52, 0.92)
+    }
+
+    fileprivate static func dangerSolidHoverText(_ scheme: ColorScheme) -> Color {
+        srgb(252, 248, 248, 0.98)
     }
 
     fileprivate static func segTrack(_ scheme: ColorScheme) -> Color {
@@ -712,7 +723,7 @@ enum JingButtonScale: Equatable, Hashable, Sendable {
         switch self {
         case .small: 24
         case .regular: 28
-        case .large: 30
+        case .large: 32
         }
     }
 
@@ -851,7 +862,7 @@ struct JingCapsuleButton: View {
             return JingTheme.prominentForeground(scheme)
         }
         if isProtected {
-            return JingTheme.jadeText(scheme)
+            return JingTheme.inkSecondary(scheme)
         }
         return JingTheme.inkPrimary(scheme)
     }
@@ -863,7 +874,7 @@ struct JingCapsuleButton: View {
                 .fill(JingTheme.prominentFill(scheme, hovered: activeHover))
         } else if isProtected {
             Capsule()
-                .fill(activeHover ? JingTheme.jadeHoverFill(scheme) : JingTheme.jadeBg(scheme))
+                .fill(activeHover ? JingTheme.rowSelected(scheme) : JingTheme.settingsIconTileFill(scheme))
         } else {
             Capsule()
                 .fill(JingTheme.capsuleDefaultFill(scheme, hovered: activeHover))
@@ -875,7 +886,7 @@ struct JingCapsuleButton: View {
             return JingTheme.prominentBorder(scheme)
         }
         if isProtected {
-            return JingTheme.jadeBorder(scheme)
+            return JingTheme.settingsHairline(scheme)
         }
         return JingTheme.capsuleDefaultBorder(scheme, hovered: activeHover)
     }
@@ -893,6 +904,7 @@ struct JingDestructiveHoverButton: View {
     private let title: String
     private let systemImage: String?
     private let scale: JingButtonScale
+    private let prominent: Bool
     private let disabled: Bool
     private let action: () -> Void
 
@@ -900,12 +912,14 @@ struct JingDestructiveHoverButton: View {
         _ title: String,
         systemImage: String? = nil,
         scale: JingButtonScale = .large,
+        prominent: Bool = false,
         disabled: Bool = false,
         action: @escaping () -> Void
     ) {
         self.title = title
         self.systemImage = systemImage
         self.scale = scale
+        self.prominent = prominent
         self.disabled = disabled
         self.action = action
     }
@@ -919,36 +933,57 @@ struct JingDestructiveHoverButton: View {
             HStack(spacing: scale.contentSpacing) {
                 if let systemImage {
                     Image(systemName: systemImage)
-                        .font(.system(size: scale.iconSize, weight: .regular))
+                        .font(.system(size: scale.iconSize, weight: prominent ? .medium : .regular))
                 }
                 Text(title)
-                    .font(.system(size: scale.fontSize, weight: .regular))
+                    .font(.system(size: scale.fontSize, weight: prominent ? .medium : .regular))
                     .lineLimit(1)
             }
-            .foregroundStyle(
-                activeHover
-                    ? JingTheme.dangerHoverText(scheme)
-                    : JingTheme.inkPrimary(scheme)
-            )
+            .foregroundStyle(foregroundColor)
             .padding(.horizontal, scale.horizontalPadding)
             .frame(height: scale.height)
-            .background(
-                Capsule()
-                    .fill(
-                        activeHover
-                            ? JingTheme.dangerHoverFill(scheme)
-                            : JingTheme.pillFill(scheme)
-                    )
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(
-                                activeHover
-                                    ? JingTheme.dangerHoverBorder(scheme)
-                                    : JingTheme.pillBorder(scheme),
-                                lineWidth: 1
-                            )
-                    )
-            )
+            .background {
+                if prominent {
+                    Capsule()
+                        .fill(
+                            activeHover
+                                ? JingTheme.dangerSolidHoverFill(scheme)
+                                : JingTheme.prominentFill(scheme, hovered: false)
+                        )
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(
+                                    activeHover
+                                        ? JingTheme.dangerHoverBorder(scheme)
+                                        : JingTheme.prominentBorder(scheme),
+                                    lineWidth: activeHover ? 1 : 0.5
+                                )
+                        )
+                        .shadow(
+                            color: JingTheme.prominentShadow(scheme, hovered: activeHover),
+                            radius: 6,
+                            x: 0,
+                            y: 2
+                        )
+                } else {
+                    Capsule()
+                        .fill(
+                            activeHover
+                                ? JingTheme.dangerHoverFill(scheme)
+                                : JingTheme.pillFill(scheme)
+                        )
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(
+                                    activeHover
+                                        ? JingTheme.dangerHoverBorder(scheme)
+                                        : JingTheme.pillBorder(scheme),
+                                    lineWidth: 1
+                                )
+                        )
+                }
+            }
+            .offset(y: prominent && activeHover && !reduceMotion ? -0.5 : 0)
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -959,6 +994,17 @@ struct JingDestructiveHoverButton: View {
             hovered = isInside
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: activeHover)
+    }
+
+    private var foregroundColor: Color {
+        if prominent {
+            return activeHover
+                ? JingTheme.dangerSolidHoverText(scheme)
+                : JingTheme.prominentForeground(scheme)
+        }
+        return activeHover
+            ? JingTheme.dangerHoverText(scheme)
+            : JingTheme.inkPrimary(scheme)
     }
 }
 
@@ -1095,7 +1141,7 @@ struct JingSwitch: View {
         } label: {
             ZStack(alignment: isOn ? .trailing : .leading) {
                 Capsule()
-                    .fill(isOn ? JingTheme.accent(scheme) : JingTheme.switchOffTrack(scheme))
+                    .fill(isOn ? JingTheme.inkControlFill(scheme) : JingTheme.switchOffTrack(scheme))
                     .overlay(
                         Capsule()
                             .strokeBorder(
@@ -1105,9 +1151,14 @@ struct JingSwitch: View {
                     )
 
                 Circle()
-                    .fill(Color.white)
+                    .fill(isOn && scheme == .dark ? JingTheme.inkControlForeground(scheme) : Color.white)
                     .frame(width: 12, height: 12)
-                    .shadow(color: Color.black.opacity(0.22), radius: 1.5, x: 0, y: 0.8)
+                    .shadow(
+                        color: Color.black.opacity(isOn && scheme == .dark ? 0.14 : 0.22),
+                        radius: 1.5,
+                        x: 0,
+                        y: 0.8
+                    )
                     .padding(2)
             }
             .frame(width: 28, height: 16)
@@ -1143,7 +1194,7 @@ struct JingTag: View {
 
     var body: some View {
         Text(text)
-            .font(.system(size: 11, weight: .regular))
+            .font(JingType.micro)
             .monospacedDigit()
             .lineLimit(1)
             .foregroundStyle(foregroundColor)
@@ -1153,23 +1204,29 @@ struct JingTag: View {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(backgroundColor)
             )
+            .overlay {
+                if style == .jade {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(JingTheme.pillBorder(scheme), lineWidth: 1)
+                }
+            }
     }
 
     private var backgroundColor: Color {
         switch style {
         case .neutral: JingTheme.pillFill(scheme)
-        case .recommended: JingTheme.accentSoft(scheme)
+        case .recommended: JingTheme.rowSelected(scheme)
         case .amber: JingTheme.amberBg(scheme)
-        case .jade: JingTheme.jadeBg(scheme)
+        case .jade: JingTheme.settingsIconTileFill(scheme)
         }
     }
 
     private var foregroundColor: Color {
         switch style {
         case .neutral: JingTheme.inkSecondary(scheme)
-        case .recommended: JingTheme.accentStrong(scheme)
+        case .recommended: JingTheme.inkPrimary(scheme)
         case .amber: JingTheme.amberText(scheme)
-        case .jade: JingTheme.jadeText(scheme)
+        case .jade: JingTheme.inkSecondary(scheme)
         }
     }
 }
@@ -1190,7 +1247,7 @@ struct ZenBrushCitationButton: View {
 
     var body: some View {
         let restInk = JingTheme.inkSecondary(scheme).opacity(0.62)
-        let activeInk = JingTheme.accent(scheme)
+        let activeInk = JingTheme.inkPrimary(scheme)
         let glyphInk = hovering ? activeInk : restInk
 
         ZStack {
@@ -1275,7 +1332,7 @@ struct ZenBrushCitationButton: View {
             .padding(.leading, 10)
             .overlay(alignment: .leading) {
                 Capsule()
-                    .fill(JingTheme.accent(scheme).opacity(0.75))
+                    .fill(JingTheme.inkPrimary(scheme).opacity(0.45))
                     .frame(width: 2)
                     .padding(.vertical, 1.5)
             }
@@ -1469,19 +1526,31 @@ struct FloatingZenDock: View {
     private let hasTrashedAlert: Bool
     private let navigationDisabled: Bool
     private let onSelectPage: (JingPage) -> Void
+    private let settingsActive: Bool
+    private let settingsAlert: Bool
+    private let onToggleSettings: () -> Void
 
     @State private var hoveredPage: JingPage?
+    @State private var gearHovered = false
+
+    static let height: CGFloat = 34
 
     init(
         activePage: JingPage,
         hasTrashedAlert: Bool = false,
         navigationDisabled: Bool = false,
-        onSelectPage: @escaping (JingPage) -> Void
+        settingsActive: Bool = false,
+        settingsAlert: Bool = false,
+        onSelectPage: @escaping (JingPage) -> Void,
+        onToggleSettings: @escaping () -> Void = {}
     ) {
         self.activePage = activePage
         self.hasTrashedAlert = hasTrashedAlert
         self.navigationDisabled = navigationDisabled
+        self.settingsActive = settingsActive
+        self.settingsAlert = settingsAlert
         self.onSelectPage = onSelectPage
+        self.onToggleSettings = onToggleSettings
     }
 
     private var amberBeadColor: Color {
@@ -1491,40 +1560,82 @@ struct FloatingZenDock: View {
     }
 
     var body: some View {
-        HStack(spacing: 2) {
-            pageButton(page: .clean, title: "清理", showAlertDot: false)
-            pageButton(page: .uninstall, title: "卸载", showAlertDot: hasTrashedAlert)
+        HStack(spacing: 8) {
+            HStack(spacing: 2) {
+                pageButton(page: .clean, title: "清理", showAlertDot: false)
+                pageButton(page: .uninstall, title: "卸载", showAlertDot: hasTrashedAlert)
+            }
+            .animation(
+                reduceMotion ? nil : .timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.22),
+                value: activePage
+            )
+            .padding(3)
+            .frame(height: Self.height)
+            .background(dockSurface(Capsule()))
+
+            settingsButton
         }
-        .animation(
-            reduceMotion ? nil : .timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.22),
-            value: activePage
-        )
-        .padding(3)
-        .frame(height: 34)
-        .background(
-            Capsule().fill(JingTheme.dockFill(scheme))
-        )
-        .overlay(
-            Capsule()
-                .strokeBorder(JingTheme.dockRim(scheme), lineWidth: 0.75)
-        )
-        .shadow(
-            color: Color.black.opacity(scheme == .dark ? 0.20 : 0.05),
-            radius: 10,
-            x: 0,
-            y: 3
-        )
+    }
+
+    private func dockSurface<S: InsettableShape>(_ shape: S) -> some View {
+        shape
+            .fill(JingTheme.dockFill(scheme))
+            .overlay(shape.strokeBorder(JingTheme.dockRim(scheme), lineWidth: 0.75))
+            .shadow(
+                color: Color.black.opacity(scheme == .dark ? 0.20 : 0.05),
+                radius: 10,
+                x: 0,
+                y: 3
+            )
+    }
+
+    // MARK: Settings Bead (same height and surface as the page dock)
+
+    private var settingsButton: some View {
+        let activeHighlight = scheme == .dark ? Color.white.opacity(0.11) : Color.white.opacity(0.76)
+        return Button(action: onToggleSettings) {
+            Image(systemName: "gearshape")
+                .font(.system(size: 14, weight: .regular))
+                .foregroundStyle(
+                    (settingsActive || gearHovered) ? JingTheme.inkPrimary(scheme) : JingTheme.inkSecondary(scheme)
+                )
+                .frame(width: 28, height: 28)
+                .background {
+                    if settingsActive {
+                        Circle().fill(activeHighlight)
+                    } else if gearHovered {
+                        Circle().fill(JingTheme.rowHover(scheme))
+                    }
+                }
+                .padding(3)
+                .frame(width: Self.height, height: Self.height)
+                .background(dockSurface(Circle()))
+                .overlay(alignment: .topTrailing) {
+                    if settingsAlert {
+                        Circle()
+                            .fill(amberBeadColor)
+                            .frame(width: 6, height: 6)
+                            .offset(x: -5, y: 5)
+                    }
+                }
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .onHover { gearHovered = $0 }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: gearHovered)
+        .help(settingsActive ? "返回 (Esc)" : (settingsAlert ? "设置 · 有权限未开启 (⌘,)" : "设置 (⌘,)"))
+        .accessibilityLabel(settingsActive ? "关闭设置" : "打开设置")
     }
 
     // MARK: Page Switch Segment
 
     private func pageButton(page: JingPage, title: String, showAlertDot: Bool) -> some View {
-        let isActive = activePage == page
+        let isActive = activePage == page && !settingsActive
         let isHovered = hoveredPage == page && !navigationDisabled
         let activeHighlight = scheme == .dark ? Color.white.opacity(0.11) : Color.white.opacity(0.76)
 
         return Button {
-            guard !navigationDisabled, activePage != page else { return }
+            guard !navigationDisabled, activePage != page || settingsActive else { return }
             if reduceMotion {
                 onSelectPage(page)
             } else {
@@ -1602,7 +1713,7 @@ struct FloatingZenDock: View {
 
     // Hand-brushed 18x2.2pt tapered calligraphy ink stroke centered near bottom baseline
     private var brushBaselineStroke: some View {
-        let accent = JingTheme.accent(scheme)
+        let ink = JingTheme.inkPrimary(scheme).opacity(scheme == .dark ? 0.78 : 0.72)
         return Canvas { ctx, size in
             let w = size.width
             let h = size.height
@@ -1630,10 +1741,181 @@ struct FloatingZenDock: View {
                 control2: CGPoint(x: w * 0.12, y: h * 0.82)
             )
             path.closeSubpath()
-            ctx.fill(path, with: .color(accent))
+            ctx.fill(path, with: .color(ink))
         }
         .frame(width: 18, height: 2.2)
         .allowsHitTesting(false)
+    }
+}
+
+// MARK: - Zen Scanning Motion Primitives
+
+@MainActor
+struct ZenInkSweepIndicator: View {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private let width: CGFloat
+
+    init(width: CGFloat = 196) {
+        self.width = width
+    }
+
+    private var streakGradient: LinearGradient {
+        let ink = JingTheme.inkPrimary(scheme)
+        return LinearGradient(
+            colors: [
+                .clear,
+                ink.opacity(0.16),
+                ink.opacity(0.56),
+                ink.opacity(0.16),
+                .clear
+            ],
+            startPoint: .leading,
+            endPoint: .trailing
+        )
+    }
+
+    var body: some View {
+        let trackWidth = max(1, width)
+
+        Group {
+            if reduceMotion {
+                ZStack {
+                    Capsule()
+                        .fill(JingTheme.inkTertiary(scheme).opacity(0.18))
+                        .frame(width: trackWidth, height: 1.5)
+
+                    Capsule()
+                        .fill(streakGradient)
+                        .frame(width: trackWidth * 0.48, height: 2.0)
+                        .opacity(0.48)
+                }
+                .frame(width: trackWidth, height: 2.0)
+                .clipShape(Capsule())
+            } else {
+                TimelineView(.animation) { timeline in
+                    let raw = timeline.date.timeIntervalSinceReferenceDate
+                        .truncatingRemainder(dividingBy: 4.0)
+                    let u = (raw >= 0 ? raw : raw + 4.0) / 4.0
+                    let streakWidth = trackWidth * 0.44
+
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(JingTheme.inkTertiary(scheme).opacity(0.18))
+                            .frame(width: trackWidth, height: 1.5)
+
+                        if u < 0.88 {
+                            let p = min(max(u / 0.88, 0.0), 1.0)
+                            let e = p * p * (3.0 - 2.0 * p)
+                            let envelope = pow(max(0.0, sin(p * .pi)), 0.75)
+                            let startX = -streakWidth * 0.40
+                            let endX = trackWidth - streakWidth * 0.60
+                            let offsetX = startX + (endX - startX) * CGFloat(e)
+
+                            Capsule()
+                                .fill(streakGradient)
+                                .frame(width: streakWidth, height: 2.0)
+                                .offset(x: offsetX)
+                                .opacity(envelope)
+                        }
+                    }
+                    .frame(width: trackWidth, height: 2.0)
+                    .clipShape(Capsule())
+                }
+            }
+        }
+        .frame(width: trackWidth, height: 10)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+@MainActor
+struct ZenInkRippleSpinner: View {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private let size: CGFloat
+
+    init(size: CGFloat = 16) {
+        self.size = size
+    }
+
+    var body: some View {
+        let boxSize = max(1, size)
+        let ink = JingTheme.inkPrimary(scheme)
+
+        Group {
+            if reduceMotion {
+                Canvas { ctx, canvasSize in
+                    let s = min(canvasSize.width, canvasSize.height)
+                    let center = CGPoint(x: canvasSize.width * 0.5, y: canvasSize.height * 0.5)
+
+                    let dotRadius = s * 0.14
+                    let dotRect = CGRect(
+                        x: center.x - dotRadius,
+                        y: center.y - dotRadius,
+                        width: dotRadius * 2,
+                        height: dotRadius * 2
+                    )
+                    ctx.fill(Path(ellipseIn: dotRect), with: .color(ink.opacity(0.65)))
+
+                    let ringRadius = s * 0.38
+                    let ringRect = CGRect(
+                        x: center.x - ringRadius,
+                        y: center.y - ringRadius,
+                        width: ringRadius * 2,
+                        height: ringRadius * 2
+                    )
+                    ctx.stroke(
+                        Path(ellipseIn: ringRect),
+                        with: .color(ink.opacity(0.24)),
+                        lineWidth: 1.1
+                    )
+                }
+            } else {
+                TimelineView(.animation) { timeline in
+                    let rawPhase = (timeline.date.timeIntervalSinceReferenceDate / 3.0)
+                        .truncatingRemainder(dividingBy: 1.0)
+                    let phase = rawPhase >= 0 ? rawPhase : rawPhase + 1.0
+
+                    Canvas { ctx, canvasSize in
+                        let s = min(canvasSize.width, canvasSize.height)
+                        let center = CGPoint(x: canvasSize.width * 0.5, y: canvasSize.height * 0.5)
+
+                        let dotRadius = s * 0.14
+                        let dotRect = CGRect(
+                            x: center.x - dotRadius,
+                            y: center.y - dotRadius,
+                            width: dotRadius * 2,
+                            height: dotRadius * 2
+                        )
+                        ctx.fill(Path(ellipseIn: dotRect), with: .color(ink.opacity(0.65)))
+
+                        for offset in [0.0, 0.5] {
+                            let r = (phase + offset).truncatingRemainder(dividingBy: 1.0)
+                            let ringRadius = s * (0.16 + (0.46 - 0.16) * CGFloat(r))
+                            let ringOpacity = max(0.0, sin(r * .pi)) * 0.52
+                            let ringRect = CGRect(
+                                x: center.x - ringRadius,
+                                y: center.y - ringRadius,
+                                width: ringRadius * 2,
+                                height: ringRadius * 2
+                            )
+                            ctx.stroke(
+                                Path(ellipseIn: ringRect),
+                                with: .color(ink.opacity(ringOpacity)),
+                                lineWidth: 1.1
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        .frame(width: boxSize, height: boxSize)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 

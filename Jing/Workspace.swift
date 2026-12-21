@@ -10,25 +10,23 @@ struct Workspace: View {
     @State private var model = JingModel()
     private var preferences: JingPreferences { JingPreferences.shared }
     private var permissions: PermissionCompanionController { PermissionCompanionController.shared }
-    private var titlebar: JingTitlebarMetrics { JingTitlebarMetrics.shared }
     @State private var showingSettings = false
     @State private var didCheckRelaunchRestore = false
 
     @State private var cleanSearch = ""
     @State private var cleanFilter: CleanRowFilter = .all
-    @State private var expandedCleanGroups: Set<String> = ["日志与诊断"]
+    @State private var expandedCleanGroups: Set<String> = []
 
     @State private var uninstallShowingDetail = false
     @State private var selectedUninstallAppPath: String?
     @State private var uninstallSearch = ""
     @State private var uninstallSort: UninstallSortField = .size
     @State private var uninstallModeByApp: [String: UninstallMode] = [:]
-    @State private var savedUninstallChoicesByApp: [String: Set<String>] = [:]
 
     @State private var confirmIntent: JingConfirmIntent?
 
     private var cleanOverview: CleanScanOverview {
-        JingFormat.cleanOverview(rows: JingFormat.uniqueRows(model.cleanRows))
+        model.cleanIndex.overview
     }
 
     private var isDetailStage: Bool {
@@ -38,6 +36,11 @@ struct Workspace: View {
         case .uninstall:
             return uninstallShowingDetail && (!model.apps.isEmpty || !model.trashApps.isEmpty)
         }
+    }
+
+    /// In detail stages the dock lives in the sticky footer's leading slot.
+    private var dockOnLeading: Bool {
+        isDetailStage && !showingSettings
     }
 
     private var currentSelectionSummary: JingSelectionSummary {
@@ -51,7 +54,7 @@ struct Workspace: View {
             return JingFormat.uninstallSelectionSummary(
                 apps: model.apps,
                 trashApps: model.trashApps,
-                details: model.details,
+                details: model.details.filter { $0.key == model.activeUninstallAppPath },
                 selected: model.selected
             )
         }
@@ -64,7 +67,8 @@ struct Workspace: View {
         return rows.filter { row in
             !row.blocked
                 && row.path != path
-                && JingFormat.isManualReviewPersonalData(row)
+                && row.group != "app"
+                && JingFormat.isPersonalDataRow(row)
                 && !model.selected.contains(row.path)
         }.count
     }
@@ -81,8 +85,9 @@ struct Workspace: View {
 
     var body: some View {
         let showingConfirm = confirmIntent != nil
-        let showingReceipt = !model.results.isEmpty && !showingConfirm
-        let showingOverlay = showingConfirm || !model.results.isEmpty
+        // The receipt doubles as the in-flight progress card, so a confirmed clean never goes silent.
+        let showingReceipt = (!model.results.isEmpty || model.writing) && !showingConfirm
+        let showingOverlay = showingConfirm || showingReceipt
 
         ZStack {
             JingWindowBackdropView(opacity: preferences.backdropOpacity)
@@ -90,7 +95,14 @@ struct Workspace: View {
 
             ZStack {
                 if showingSettings {
-                    JingSettingsView(preferences: preferences, permissions: permissions)
+                    JingSettingsView(
+                        preferences: preferences,
+                        permissions: permissions,
+                        protectedEntries: model.userProtectedEntries,
+                        onRemoveProtectedEntry: { model.removeUserProtectedEntry($0) }
+                    ) {
+                        setSettingsPresented(false)
+                    }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .transition(reduceMotion ? .identity : .opacity)
                 } else {
@@ -104,58 +116,32 @@ struct Workspace: View {
                     .frame(maxWidth: .infinity)
             }
             .overlay(alignment: .topLeading) {
-                if showingSettings {
-                    WhisperBackButton {
-                        setSettingsPresented(false)
-                    }
-                    .padding(.top, max(titlebar.rowCenterY - WhisperBackButton.height / 2, 0))
-                    .padding(.leading, titlebar.zoomMaxX + 14)
-                    .ignoresSafeArea(.container, edges: .top)
-                } else if !isDetailStage {
+                if !showingSettings && !isDetailStage {
                     CalligraphicJingSignatureView(page: model.page)
                         .padding(.top, 42)
                         .padding(.leading, 24)
                         .allowsHitTesting(false)
                 }
             }
-            .overlay(alignment: .topTrailing) {
-                if !showingSettings {
-                    HStack(spacing: 4) {
-                        if !allPermissionsGranted {
-                            WhisperPermissionButton(grantedCount: grantedPermissionCount) {
-                                model.openPermissions()
-                            }
-                        }
-
-                        WhisperSettingsButton(isActive: false) {
-                            setSettingsPresented(true)
-                        }
+            .overlay(alignment: dockOnLeading ? .bottomLeading : .bottom) {
+                FloatingZenDock(
+                    activePage: model.page,
+                    hasTrashedAlert: !model.trashApps.isEmpty,
+                    navigationDisabled: model.busy,
+                    settingsActive: showingSettings,
+                    settingsAlert: !allPermissionsGranted,
+                    onSelectPage: { switchPage(to: $0) },
+                    onToggleSettings: {
+                        setSettingsPresented(!showingSettings)
                     }
-                    // Mirror the close button: same row centre, same inset from the trailing edge.
-                    .padding(.top, max(titlebar.rowCenterY - WhisperSettingsButton.size / 2, 0))
-                    .padding(.trailing, max(titlebar.closeCenterX - WhisperSettingsButton.size / 2, 4))
-                    .ignoresSafeArea(.container, edges: .top)
-                }
-            }
-            .overlay(alignment: isDetailStage ? .bottomLeading : .bottom) {
-                if !showingSettings {
-                    FloatingZenDock(
-                        activePage: model.page,
-                        hasTrashedAlert: !model.trashApps.isEmpty,
-                        navigationDisabled: model.busy,
-                        onSelectPage: { target in
-                            switchPage(to: target)
-                        }
-                    )
-                    .padding(.leading, isDetailStage ? 18 : 0)
-                    .padding(.bottom, isDetailStage ? 10 : 18)
-                    .zIndex(15)
-                }
+                )
+                .padding(.leading, dockOnLeading ? 18 : 0)
+                .padding(.bottom, dockOnLeading ? 12 : 18)
+                .zIndex(15)
             }
             .overlay(alignment: .top) {
-                if let rawMessage = model.message,
-                   !rawMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    topMessageBanner(text: rawMessage)
+                if !showingReceipt, let banner = model.message {
+                    topMessageBanner(banner: banner)
                         .frame(maxWidth: 560)
                         .padding(.horizontal, 24)
                         .padding(.top, 46)
@@ -176,6 +162,7 @@ struct Workspace: View {
                         page: model.page,
                         summary: currentSelectionSummary,
                         keptPersonalCount: intent == .apply ? activeUninstallUnselectedPersonalCount : 0,
+                        requiresAdminAuth: intent == .retry ? model.retryRequiresPrivilege : model.selectionRequiresPrivilege,
                         retryableResults: model.results.filter(\.retryable),
                         busy: model.busy,
                         onCancel: { confirmIntent = nil },
@@ -197,16 +184,21 @@ struct Workspace: View {
 
             if showingReceipt {
                 inWindowBackdrop {
-                    if !model.busy {
+                    let hasActionableIssue = model.results.contains {
+                        ReceiptCategory.from($0) == .failed || $0.retryable
+                    }
+                    if !model.busy && !hasActionableIssue {
                         model.results = []
                     }
                 } content: {
                     ResultsReceiptOverlay(
                         results: model.results,
-                        message: model.message,
+                        message: model.message?.text,
                         busy: model.busy,
                         writing: model.writing,
                         progress: model.progress,
+                        appliedBytes: model.appliedBytes,
+                        fullDiskAccessGranted: permissions.fullDiskAccessGranted,
                         onRequestRetry: {
                             if model.results.contains(where: \.retryable) {
                                 confirmIntent = .retry
@@ -219,7 +211,7 @@ struct Workspace: View {
                             case .clean:
                                 model.scanClean()
                             case .uninstall:
-                                model.loadApps()
+                                model.loadApps(force: true)
                             }
                         },
                         onOpenPermissions: { model.openPermissions(.fullDiskAccess) },
@@ -268,18 +260,36 @@ struct Workspace: View {
             permissions.refreshStatuses()
             model.syncAutomaticTrashMonitoring(fullDiskAccessGranted: permissions.fullDiskAccessGranted)
             syncAutomaticUpdates()
+            syncCommandState()
+        }
+        .onChange(of: model.busy) { syncCommandState() }
+        .onChange(of: isDetailStage) { syncCommandState() }
+        .onChange(of: confirmIntent) { syncCommandState() }
+        .onChange(of: model.results.isEmpty) { syncCommandState() }
+        .onReceive(NotificationCenter.default.publisher(for: .jingSwitchToClean)) { _ in
+            switchPage(to: .clean)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .jingSwitchToUninstall)) { _ in
+            switchPage(to: .uninstall)
         }
         .onChange(of: preferences.autoUpdateEnabled) { _, _ in
             syncAutomaticUpdates()
         }
-        .onChange(of: showingSettings) { _, _ in
+        .onChange(of: showingSettings) { _, isOpen in
+            if isOpen {
+                model.refreshProtectedEntries()
+            }
+            syncCommandState()
             JingRelaunchState.recordWorkspace(showingSettings: showingSettings, page: model.page)
         }
         .onChange(of: model.page) { _, _ in
+            syncCommandState()
             JingRelaunchState.recordWorkspace(showingSettings: showingSettings, page: model.page)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             permissions.refreshStatuses()
+            model.refreshProtectedEntries()
+            model.refreshRunningState()
             model.syncAutomaticTrashMonitoring(fullDiskAccessGranted: permissions.fullDiskAccessGranted)
         }
         .onReceive(NotificationCenter.default.publisher(for: .jingOpenSettings)) { _ in
@@ -292,12 +302,12 @@ struct Workspace: View {
         }
         .onChange(of: model.cleanScanned) { _, scanned in
             if scanned {
-                expandedCleanGroups = ["日志与诊断"]
+                expandedCleanGroups = []
             }
         }
-        .onChange(of: model.details.isEmpty) { _, isEmpty in
-            if isEmpty {
-                savedUninstallChoicesByApp = [:]
+        .onChange(of: model.systemCleanScanned) { _, scanned in
+            if scanned {
+                expandedCleanGroups.insert("系统数据")
             }
         }
     }
@@ -324,28 +334,36 @@ struct Workspace: View {
                 searchText: $uninstallSearch,
                 sortField: $uninstallSort,
                 modeByApp: $uninstallModeByApp,
-                savedChoicesByApp: $savedUninstallChoicesByApp,
                 onRequestApply: { confirmIntent = .apply }
             )
         }
     }
 
-    private func topMessageBanner(text: String) -> some View {
+    private func topMessageBanner(banner: JingBannerMessage) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: "exclamationmark.circle")
-                .font(.system(size: 13.5, weight: .medium))
-                .foregroundStyle(JingPalette.amberText(scheme))
+            Image(systemName: banner.isGentle ? "info.circle" : "exclamationmark.circle")
+                .font(JingType.settingTitle)
+                .foregroundStyle(banner.isGentle ? JingPalette.inkSecondary(scheme) : JingPalette.amberText(scheme))
 
-            Text(text)
-                .font(.system(size: 12.5))
+            Text(banner.text)
+                .font(JingType.rowTitle)
                 .foregroundStyle(JingPalette.inkPrimary(scheme))
                 .lineLimit(3)
                 .textSelection(.enabled)
 
             Spacer(minLength: 8)
 
-            JingCapsuleButton("权限设置", scale: .small) {
-                model.openPermissions(.fullDiskAccess)
+            switch banner.recovery {
+            case .permissions:
+                JingCapsuleButton("权限设置", scale: .small) {
+                    model.openPermissions(.fullDiskAccess)
+                }
+            case .rescan:
+                JingCapsuleButton("重新扫描", scale: .small, disabled: model.busy) {
+                    model.retryFailedScan()
+                }
+            case .none:
+                EmptyView()
             }
 
             JingCircleIconButton(systemImage: "xmark", label: "关闭提示", size: 22) {
@@ -356,10 +374,13 @@ struct Workspace: View {
         .padding(.vertical, 9)
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(JingPalette.amberFill(scheme))
+                .fill(banner.isGentle ? JingTheme.dockFill(scheme) : JingPalette.amberFill(scheme))
                 .overlay(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(JingPalette.amberBorder(scheme), lineWidth: 1)
+                        .strokeBorder(
+                            banner.isGentle ? JingPalette.hairline(scheme) : JingPalette.amberBorder(scheme),
+                            lineWidth: 1
+                        )
                 )
         )
     }
@@ -383,6 +404,15 @@ struct Workspace: View {
 
     // MARK: - Actions & Keyboard Bridge
 
+    private func syncCommandState() {
+        let state = JingCommandState.shared
+        let unobstructed = confirmIntent == nil && model.results.isEmpty
+        state.canSwitchPages = !model.busy && unobstructed
+        state.canSearch = !showingSettings && unobstructed && isDetailStage
+        state.canRescan = state.canSearch && (model.page == .uninstall ? !model.writing : !model.busy)
+        state.activePage = model.page
+    }
+
     private func syncAutomaticUpdates() {
         let model = model
         JingUpdater.shared.setAutomaticUpdates(enabled: preferences.autoUpdateEnabled) {
@@ -398,8 +428,11 @@ struct Workspace: View {
     }
 
     private func switchPage(to target: JingPage) {
-        guard model.page != target, !model.busy else { return }
+        guard !model.busy, confirmIntent == nil, model.results.isEmpty else { return }
+        setSettingsPresented(false)
+        guard model.page != target else { return }
         runAnimated(.easeOut(duration: 0.20), reduceMotion: reduceMotion) {
+            if target == .uninstall && !model.apps.isEmpty { uninstallShowingDetail = true }
             model.page = target
         }
     }
@@ -407,30 +440,6 @@ struct Workspace: View {
     @ViewBuilder
     private var keyboardCommandBridge: some View {
         Group {
-            Button("") {
-                if model.results.isEmpty && confirmIntent == nil {
-                    if showingSettings {
-                        setSettingsPresented(false)
-                    }
-                    if model.page != .clean && !model.busy {
-                        switchPage(to: .clean)
-                    }
-                }
-            }
-            .keyboardShortcut("1", modifiers: .command)
-
-            Button("") {
-                if model.results.isEmpty && confirmIntent == nil {
-                    if showingSettings {
-                        setSettingsPresented(false)
-                    }
-                    if model.page != .uninstall && !model.busy {
-                        switchPage(to: .uninstall)
-                    }
-                }
-            }
-            .keyboardShortcut("2", modifiers: .command)
-
             if confirmIntent != nil && !model.busy {
                 Button("") {
                     confirmIntent = nil
@@ -446,6 +455,10 @@ struct Workspace: View {
                     setSettingsPresented(false)
                 }
                 .keyboardShortcut(.cancelAction)
+            } else if model.page == .uninstall, !model.writing,
+                      let path = selectedUninstallAppPath, model.inspectingAppPaths.contains(path) {
+                Button("") { model.cancelInspection(path) }
+                    .keyboardShortcut(.cancelAction)
             } else if model.busy && !model.writing {
                 Button("") {
                     model.cancel()
@@ -454,49 +467,5 @@ struct Workspace: View {
             }
         }
         .hidden()
-    }
-}
-
-private struct WhisperPermissionButton: View {
-    let grantedCount: Int
-    let action: () -> Void
-
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var hovered = false
-
-    private var softAmberDot: Color {
-        scheme == .dark
-            ? Color(.sRGB, red: 236 / 255.0, green: 184 / 255.0, blue: 102 / 255.0, opacity: 0.88)
-            : Color(.sRGB, red: 212 / 255.0, green: 150 / 255.0, blue: 56 / 255.0, opacity: 0.85)
-    }
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(softAmberDot)
-                    .frame(width: 5, height: 5)
-
-                Text("权限 \(grantedCount)/3")
-                    .font(.system(size: 11.5, weight: .regular))
-                    .monospacedDigit()
-                    .foregroundStyle(JingTheme.inkTertiary(scheme))
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(
-                Capsule()
-                    .fill(hovered ? JingTheme.rowHover(scheme) : Color.clear)
-            )
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .onHover { isInside in
-            hovered = isInside
-        }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovered)
-        .help("查看系统权限 (\(grantedCount)/3)")
-        .accessibilityLabel("系统权限 \(grantedCount) 项已授权，共 3 项")
     }
 }

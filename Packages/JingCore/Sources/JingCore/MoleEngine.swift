@@ -1,6 +1,6 @@
 import Foundation
 
-/// Synchronous adapter. Call from a worker task, never the main actor.
+/// Scan adapter. Call from a worker task, never the main actor.
 public struct MoleEngine: Sendable {
     public let directory: URL
     private let scanProcess: Process?
@@ -11,15 +11,39 @@ public struct MoleEngine: Sendable {
     }
 
     public func clean(full: Bool = false) throws -> MolePlan {
-        let bytes = try capture(["clean", full ? "full" : "user"])
-        return try .parseClean(bytes, home: ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory())
+        try .parseClean(
+            capture(["clean", full ? "full" : "user"]),
+            home: ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
+        )
+    }
+
+    public func cleanFast(full: Bool = true, installedBundleIDs: Set<String> = []) async throws -> MolePlan {
+        let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
+        return try await NativeCleanScanner(home: home).scan(full: full, installedBundleIDs: installedBundleIDs)
+    }
+
+    public func cleanSystem() throws -> MolePlan {
+        try .parseClean(
+            PrivilegedAuth.runElevated(
+                script: "preview.sh",
+                arguments: ["clean", "system"],
+                engineDirectory: directory,
+                process: scanProcess
+            ),
+            home: ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
+        )
     }
 
     public func uninstall(app: URL) throws -> MolePlan {
         try .parseUninstall(capture(["uninstall", app.path]))
     }
 
-    func capture(_ arguments: [String], script: String = "preview.sh", input: Data? = nil) throws -> Data {
+    func capture(
+        _ arguments: [String],
+        script: String = "preview.sh",
+        input: Data? = nil,
+        extraEnvironment: [String: String] = [:]
+    ) throws -> Data {
         let process = (input == nil ? scanProcess : nil) ?? Process(), output = Pipe()
         process.executableURL = URL(filePath: "/bin/bash")
         process.arguments = [directory.appending(path: script).standardizedFileURL.path] + arguments
@@ -45,6 +69,9 @@ public struct MoleEngine: Sendable {
         for key in ["BASH_ENV", "ENV", "SUDO_USER", "CDPATH"] { env[key] = nil }
         env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
         env["HOMEBREW_NO_AUTO_UPDATE"] = "1"
+        env["JING_REUSE_LEDGER"] = nil
+        env["JING_REUSE_LEDGER_MODE"] = nil
+        env.merge(extraEnvironment) { _, new in new }
         process.environment = env
         try Task.checkCancellation()
         try process.run()

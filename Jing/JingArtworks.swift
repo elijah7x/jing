@@ -418,7 +418,7 @@ struct KaresansuiCleanHeroView: View {
     ], width: 31)
 
     private func drawMist(in ctx: inout GraphicsContext, palette: ZenArtPalette, time: TimeInterval?) {
-        let sway = CGFloat(sin((time ?? 0) * 1.18))
+        let sway = CGFloat(sin((time ?? 0) * 0.95))
         ctx.translateBy(x: 4 * sway, y: 2 * sway)
         Self.distant.wash(in: &ctx, color: palette.mistSoft.opacity(0.13))
         ctx.translateBy(x: -7 * sway, y: -4 * sway)
@@ -439,7 +439,7 @@ struct KaresansuiCleanHeroView: View {
         ]
         for (i, fleck) in flecks.enumerated() {
             let (x, y, r, opacity) = fleck
-            let drift = time.map { CGFloat(sin($0 * 1.6 + Double(i))) } ?? 0
+            let drift = time.map { CGFloat(sin($0 * 0.92 + Double(i) * 1.1)) } ?? 0
             var dab = ctx
             dab.translateBy(x: x + 4 * drift, y: y - 2.5 * drift)
             dab.scaleBy(x: r, y: r)
