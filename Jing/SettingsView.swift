@@ -9,6 +9,7 @@ struct JingSettingsView: View {
     let preferences: JingPreferences
     let permissions: PermissionCompanionController
     let protectedEntries: [JingProtectedEntry]
+    @Binding var showingHushwood: Bool
     let onRemoveProtectedEntry: (JingProtectedEntry) -> Void
     let onBack: () -> Void
     private var updater: JingUpdater { JingUpdater.shared }
@@ -22,6 +23,10 @@ struct JingSettingsView: View {
     @State private var whitelistExpanded = false
     @State private var whitelistHeaderHovered = false
 
+    @State private var isTotemHovering = false
+    @State private var updatePrefsExpanded = false
+    @State private var creditsExpanded = false
+
     private func sectionTitle(_ text: String) -> some View {
         Text(text)
             .font(JingType.sectionTitle)
@@ -32,25 +37,67 @@ struct JingSettingsView: View {
     var body: some View {
         @Bindable var preferences = preferences
 
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 30) {
-                WhisperBackButton(action: onBack)
-                    .padding(.leading, -6)
-                    .padding(.bottom, -8)
+        ScrollViewReader { proxy in
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 0) {
+                    Color.clear
+                        .frame(height: 0)
+                        .id("settingsScrollTop")
 
-                appearanceSection(backdropOpacity: $preferences.backdropOpacity)
+                    if showingHushwood {
+                        VStack(alignment: .leading, spacing: 8) {
+                            WhisperBackButton(title: "设置") {
+                                runAnimated(.easeOut(duration: 0.18), reduceMotion: reduceMotion) {
+                                    showingHushwood = false
+                                }
+                            }
+                            .padding(.leading, -6)
 
-                permissionsSection
+                            HushwoodStudioPage()
+                        }
+                        .frame(maxWidth: 640, alignment: .leading)
+                        .padding(.horizontal, 36)
+                        .padding(.top, 44)
+                        .padding(.bottom, 76)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .transition(reduceMotion ? .identity : .opacity)
+                    } else {
+                        VStack(alignment: .leading, spacing: 30) {
+                            HStack(alignment: .center, spacing: 12) {
+                                WhisperBackButton(action: onBack)
+                                    .padding(.leading, -6)
 
-                whitelistSection
+                                Spacer(minLength: 12)
 
-                updateSection
+                                JingHushwoodHeaderButton {
+                                    runAnimated(.easeOut(duration: 0.18), reduceMotion: reduceMotion) {
+                                        showingHushwood = true
+                                    }
+                                }
+                                .padding(.trailing, -8)
+                            }
+                            .padding(.bottom, -8)
+
+                            appearanceSection(backdropOpacity: $preferences.backdropOpacity)
+
+                            permissionsSection
+
+                            whitelistSection
+
+                            aboutSection
+                        }
+                        .frame(maxWidth: 500, alignment: .leading)
+                        .padding(.horizontal, 36)
+                        .padding(.top, 44)
+                        .padding(.bottom, 76)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .transition(reduceMotion ? .identity : .opacity)
+                    }
+                }
             }
-            .frame(maxWidth: 500, alignment: .leading)
-            .padding(.horizontal, 36)
-            .padding(.top, 44)
-            .padding(.bottom, 76)
-            .frame(maxWidth: .infinity, alignment: .center)
+            .onChange(of: showingHushwood) { _, _ in
+                proxy.scrollTo("settingsScrollTop", anchor: .top)
+            }
         }
         .onAppear {
             permissions.refreshStatuses()
@@ -272,115 +319,203 @@ struct JingSettingsView: View {
         .help(protectedEntries.isEmpty ? "" : (whitelistExpanded ? "收起" : "展开查看保护规则"))
     }
 
-    private var updateSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            sectionTitle("更新")
+    private var aboutSection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            sectionTitle("关于")
 
-            JingFlatSettingsTray(padding: 0, cornerRadius: 16) {
-              VStack(spacing: 0) {
-                HStack(alignment: .center, spacing: 16) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("自动更新")
-                            .font(JingType.settingTitle)
-                            .foregroundStyle(JingTheme.inkPrimary(scheme))
+            colophonHeaderRow
 
-                        Text("在后台检查新版本，并在 Jing 闲置时自动安装")
+            VStack(alignment: .leading, spacing: 10) {
+                ColophonMistDisclosureTray(
+                    title: "更新偏好",
+                    summary: preferences.autoUpdateEnabled ? "自动更新" : "手动检查",
+                    isExpanded: updatePrefsExpanded,
+                    onToggle: { updatePrefsExpanded.toggle() }
+                ) {
+                    HStack(alignment: .center, spacing: 16) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("自动更新")
+                                .font(JingType.settingTitle)
+                                .foregroundStyle(JingTheme.inkPrimary(scheme))
+
+                            Text(
+                                preferences.autoUpdateEnabled
+                                    ? "在后台检查新版本，并在 Jing 闲置时自动安装"
+                                    : "仅在手动点击「检查更新」时检查并安装新版本"
+                            )
                             .font(JingType.caption)
                             .foregroundStyle(JingTheme.inkSecondary(scheme))
-                            .lineLimit(1)
+                            .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                        Toggle("", isOn: Bindable(preferences).autoUpdateEnabled)
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                            .tint(JingTheme.inkPrimary(scheme).opacity(scheme == .dark ? 0.72 : 0.60))
+                            .accessibilityLabel("自动更新")
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                    Toggle("", isOn: Bindable(preferences).autoUpdateEnabled)
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
-                        .tint(JingTheme.inkPrimary(scheme).opacity(scheme == .dark ? 0.72 : 0.60))
-                        .accessibilityLabel("自动更新")
+                    .padding(.top, 2)
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-                .frame(minHeight: 58)
 
-                Rectangle()
-                    .fill(JingTheme.settingsHairline(scheme))
-                    .frame(height: 0.5)
-                    .padding(.leading, 16)
-
-                HStack(alignment: .center, spacing: 16) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("当前版本 \(updater.currentVersionDisplay)")
-                            .font(JingType.settingTitle)
-                            .monospacedDigit()
-                            .foregroundStyle(JingTheme.inkPrimary(scheme))
-
-                        Text(updateStatusText)
-                            .font(JingType.caption)
-                            .monospacedDigit()
-                            .foregroundStyle(updateStatusColor)
-                            .lineLimit(2)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                    updateActionControl
+                ColophonMistDisclosureTray(
+                    title: "致谢与许可",
+                    summary: "Mole · GPL-3.0 开源声明",
+                    isExpanded: creditsExpanded,
+                    onToggle: { creditsExpanded.toggle() }
+                ) {
+                    JingCreditsDisclosureContent()
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-                .frame(minHeight: 58)
-              }
             }
         }
     }
 
-    private var updateStatusText: String {
-        switch updater.phase {
-        case .idle:
-            return "检查并安装新版本"
-        case .checking:
-            return "正在检查更新…"
-        case .upToDate:
-            return "已是最新版本"
-        case .available(let release):
-            return "发现新版本 v\(release.version)"
-        case .downloading(let progress, let release):
-            return "正在下载 v\(release.version) · \(Int(round(progress * 100)))%"
-        case .installing(let release):
-            return "正在校验并安装 v\(release.version)…"
-        case .failed(let message):
-            return message
-        }
-    }
+    private var colophonHeaderRow: some View {
+        HStack(alignment: .center, spacing: 16) {
+            ColophonTotem(
+                monochromeAsset: "FamilyTotemJing",
+                colorAsset: "FamilyTotemJingColor",
+                size: 56,
+                isHovering: isTotemHovering
+            )
+            .onHover { hovering in
+                guard isTotemHovering != hovering else { return }
+                isTotemHovering = hovering
+            }
 
-    private var updateStatusColor: Color {
-        switch updater.phase {
-        case .failed:
-            return JingTheme.amberText(scheme)
-        default:
-            return JingTheme.inkSecondary(scheme)
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(verbatim: "Jing")
+                        .font(JingType.sheetTitle)
+                        .foregroundStyle(JingTheme.inkPrimary(scheme))
+
+                    Text(verbatim: normalizedVersion(updater.currentVersion))
+                        .font(.system(size: 13.5, weight: .regular))
+                        .monospacedDigit()
+                        .foregroundStyle(JingTheme.inkSecondary(scheme))
+
+                    Text(verbatim: "(\(updater.currentBuild))")
+                        .font(JingType.secondary)
+                        .monospacedDigit()
+                        .foregroundStyle(JingTheme.inkSecondary(scheme).opacity(0.7))
+                }
+                .lineLimit(1)
+
+                colophonLiveStatusLine
+                    .font(JingType.secondary)
+                    .monospacedDigit()
+            }
+
+            Spacer(minLength: 12)
+
+            colophonUpdateActionControl
         }
+        .padding(.vertical, 4)
     }
 
     @ViewBuilder
-    private var updateActionControl: some View {
+    private var colophonLiveStatusLine: some View {
+        switch updater.phase {
+        case .idle:
+            Text("检查并安装新版本")
+                .foregroundStyle(JingTheme.inkSecondary(scheme))
+                .lineLimit(1)
+
+        case .checking:
+            HStack(spacing: 6) {
+                ProgressView()
+                    .controlSize(.mini)
+                    .scaleEffect(0.75)
+                    .frame(width: 12, height: 12)
+                Text("正在检查更新…")
+                    .foregroundStyle(JingTheme.inkSecondary(scheme))
+                    .lineLimit(1)
+            }
+
+        case .upToDate:
+            statusDotLine(color: JingTheme.statusSuccess(scheme), text: "已是最新版本")
+
+        case .available(let release):
+            statusDotLine(color: JingTheme.accent(scheme), text: availableUpdateText(release))
+
+        case .downloading(let progress, let release):
+            VStack(alignment: .leading, spacing: 6) {
+                Text("正在下载 \(normalizedVersion(release.version)) · \(Int(round(min(max(progress, 0), 1) * 100)))%")
+                    .foregroundStyle(JingTheme.inkSecondary(scheme))
+                    .lineLimit(1)
+                ColophonSlimProgressBar(progress: progress)
+                    .frame(maxWidth: 180)
+            }
+
+        case .installing(let release):
+            HStack(spacing: 6) {
+                ProgressView()
+                    .controlSize(.mini)
+                    .scaleEffect(0.75)
+                    .frame(width: 12, height: 12)
+                Text("正在校验并安装 \(normalizedVersion(release.version))…")
+                    .foregroundStyle(JingTheme.inkSecondary(scheme))
+                    .lineLimit(1)
+            }
+
+        case .failed(let message):
+            statusDotLine(color: JingTheme.amberText(scheme), text: message, lineLimit: 2)
+        }
+    }
+
+    private func statusDotLine(color: Color, text: String, lineLimit: Int = 1) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Circle()
+                .fill(color)
+                .frame(width: 6.5, height: 6.5)
+                .offset(y: -1)
+                .accessibilityHidden(true)
+
+            Text(text)
+                .foregroundStyle(JingTheme.inkSecondary(scheme))
+                .lineLimit(lineLimit)
+                .fixedSize(horizontal: false, vertical: lineLimit > 1)
+        }
+    }
+
+    private func normalizedVersion(_ raw: String) -> String {
+        if raw.hasPrefix("v") || raw.hasPrefix("V") {
+            return String(raw.dropFirst())
+        }
+        return raw
+    }
+
+    private func availableUpdateText(_ release: JingReleaseUpdate) -> String {
+        let version = normalizedVersion(release.version)
+        if let size = release.expectedSize, size > 0 {
+            let formattedSize = ByteCountFormatStyle(style: .file).format(size)
+            return "发现新版本 \(version) · \(formattedSize)"
+        }
+        return "发现新版本 \(version)"
+    }
+
+    @ViewBuilder
+    private var colophonUpdateActionControl: some View {
         switch updater.phase {
         case .idle, .upToDate:
-            JingCapsuleButton("检查更新", scale: .small) {
+            ColophonActionCapsuleButton("检查更新") {
                 updater.checkForUpdates()
             }
-        case .checking, .installing:
-            ProgressView()
-                .controlSize(.small)
-                .frame(width: 20, height: 20)
+        case .checking:
+            ColophonActionCapsuleButton("检查中…", disabled: true) {}
+        case .installing:
+            ColophonActionCapsuleButton("安装中…", disabled: true) {}
         case .available:
-            JingCapsuleButton("立即更新", scale: .small, prominent: true) {
+            ColophonActionCapsuleButton("立即更新", prominent: true) {
                 updater.installAvailableUpdate()
             }
         case .downloading:
-            JingCapsuleButton("取消", scale: .small) {
+            ColophonActionCapsuleButton("取消") {
                 updater.cancelDownload()
             }
         case .failed:
-            JingCapsuleButton("重试", scale: .small) {
+            ColophonActionCapsuleButton("重试") {
                 updater.checkForUpdates()
             }
         }
@@ -629,7 +764,13 @@ private struct SettingsPermissionRow: View {
 @MainActor
 struct WhisperBackButton: View {
     static let height: CGFloat = 30
+    let title: String
     let action: () -> Void
+
+    init(title: String = "返回", action: @escaping () -> Void) {
+        self.title = title
+        self.action = action
+    }
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -641,7 +782,7 @@ struct WhisperBackButton: View {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 12, weight: .medium))
 
-                Text("返回")
+                Text(title)
                     .font(JingType.body)
                     .lineLimit(1)
             }
@@ -659,7 +800,7 @@ struct WhisperBackButton: View {
         .onHover { hovered = $0 }
         .onDisappear { hovered = false }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovered)
-        .help("返回 (Esc)")
-        .accessibilityLabel("返回主界面")
+        .help(title == "返回" ? "返回 (Esc)" : "返回\(title) (Esc)")
+        .accessibilityLabel(title == "返回" ? "返回主界面" : "返回\(title)")
     }
 }

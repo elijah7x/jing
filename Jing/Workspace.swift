@@ -11,6 +11,7 @@ struct Workspace: View {
     private var preferences: JingPreferences { JingPreferences.shared }
     private var permissions: PermissionCompanionController { PermissionCompanionController.shared }
     @State private var showingSettings = false
+    @State private var showingHushwoodInSettings = false
     @State private var didCheckRelaunchRestore = false
 
     @State private var cleanSearch = ""
@@ -99,6 +100,7 @@ struct Workspace: View {
                         preferences: preferences,
                         permissions: permissions,
                         protectedEntries: model.userProtectedEntries,
+                        showingHushwood: $showingHushwoodInSettings,
                         onRemoveProtectedEntry: { model.removeUserProtectedEntry($0) }
                     ) {
                         setSettingsPresented(false)
@@ -278,6 +280,8 @@ struct Workspace: View {
         .onChange(of: showingSettings) { _, isOpen in
             if isOpen {
                 model.refreshProtectedEntries()
+            } else if showingHushwoodInSettings {
+                showingHushwoodInSettings = false
             }
             syncCommandState()
             JingRelaunchState.recordWorkspace(showingSettings: showingSettings, page: model.page)
@@ -421,14 +425,23 @@ struct Workspace: View {
     }
 
     private func setSettingsPresented(_ open: Bool) {
-        guard showingSettings != open else { return }
+        guard showingSettings != open else {
+            if !open && showingHushwoodInSettings {
+                showingHushwoodInSettings = false
+            }
+            return
+        }
         runAnimated(.easeOut(duration: 0.18), reduceMotion: reduceMotion) {
             showingSettings = open
+            if !open {
+                showingHushwoodInSettings = false
+            }
         }
     }
 
     private func switchPage(to target: JingPage) {
         guard !model.busy, confirmIntent == nil, model.results.isEmpty else { return }
+        showingHushwoodInSettings = false
         setSettingsPresented(false)
         guard model.page != target else { return }
         runAnimated(.easeOut(duration: 0.20), reduceMotion: reduceMotion) {
@@ -448,6 +461,13 @@ struct Workspace: View {
             } else if !model.results.isEmpty && !model.busy {
                 Button("") {
                     model.results = []
+                }
+                .keyboardShortcut(.cancelAction)
+            } else if showingSettings && showingHushwoodInSettings {
+                Button("") {
+                    runAnimated(.easeOut(duration: 0.18), reduceMotion: reduceMotion) {
+                        showingHushwoodInSettings = false
+                    }
                 }
                 .keyboardShortcut(.cancelAction)
             } else if showingSettings {

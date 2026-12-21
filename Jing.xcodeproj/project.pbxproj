@@ -7,10 +7,13 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		08DA0B769D4487CDDAF067EA /* HushwoodForestBackdrop.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0C788E09F57189C8DA7C90A2 /* HushwoodForestBackdrop.swift */; };
 		3B30B7365D698117BB2622B2 /* JingModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9F3C2F1DB322ADEF2EF8E18 /* JingModel.swift */; };
 		3E763BF4E4AAA49488518C8A /* JingChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3334EE2E77032F07FA88C87F /* JingChrome.swift */; };
 		411B7EB0FC9C30B111F598C4 /* Engine in Resources */ = {isa = PBXBuildFile; fileRef = BC4416CDE6AF420DA231AFCA /* Engine */; };
+		431F152939960E347C2F6C71 /* LICENSE in Resources */ = {isa = PBXBuildFile; fileRef = D1494595ADC9AA6C3F2CE563 /* LICENSE */; };
 		447E3BA6DE599B6F068DD32C /* JingUpdater.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24ACF0CF879B5B92E4A86E77 /* JingUpdater.swift */; };
+		5C30A3FD79751308A7F59094 /* HushwoodColophon.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA6B936446321A40B7DE0682 /* HushwoodColophon.swift */; };
 		9CB5F12696BD9337FF80B80D /* JingApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 722BE2F4E8BEFD78B7C10E6E /* JingApp.swift */; };
 		9F89F0858BC64B79FE054FB2 /* Workspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = 401A79E31FC3B8EB1D4E19CA /* Workspace.swift */; };
 		B0C1062EDBDE9E3A7DF9C0FB /* Vendor in Resources */ = {isa = PBXBuildFile; fileRef = C01ADC8710E26E297086FE8C /* Vendor */; };
@@ -23,6 +26,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		0C788E09F57189C8DA7C90A2 /* HushwoodForestBackdrop.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HushwoodForestBackdrop.swift; sourceTree = "<group>"; };
 		24ACF0CF879B5B92E4A86E77 /* JingUpdater.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JingUpdater.swift; sourceTree = "<group>"; };
 		3334EE2E77032F07FA88C87F /* JingChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JingChrome.swift; sourceTree = "<group>"; };
 		401A79E31FC3B8EB1D4E19CA /* Workspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Workspace.swift; sourceTree = "<group>"; };
@@ -31,9 +35,11 @@
 		736386B2E074D04074ED2EAF /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		750B8EBE5B194E3A6A37159F /* ReviewViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewViews.swift; sourceTree = "<group>"; };
 		96EBB1F1AA161625A842EEA5 /* PermissionCompanion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PermissionCompanion.swift; sourceTree = "<group>"; };
+		BA6B936446321A40B7DE0682 /* HushwoodColophon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HushwoodColophon.swift; sourceTree = "<group>"; };
 		BC4416CDE6AF420DA231AFCA /* Engine */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Engine; sourceTree = SOURCE_ROOT; };
 		C01ADC8710E26E297086FE8C /* Vendor */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Vendor; sourceTree = SOURCE_ROOT; };
 		C037D346BF24A8F12A99D724 /* JingCore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = JingCore; path = Packages/JingCore; sourceTree = SOURCE_ROOT; };
+		D1494595ADC9AA6C3F2CE563 /* LICENSE */ = {isa = PBXFileReference; path = LICENSE; sourceTree = "<group>"; };
 		E50D74AFBE3DD9E71721B013 /* JingArtworks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JingArtworks.swift; sourceTree = "<group>"; };
 		EB8F735F35BE49E4680F2E4F /* Jing.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Jing.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		F54C695CBCB0838B940E9323 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -64,6 +70,8 @@
 			isa = PBXGroup;
 			children = (
 				F54C695CBCB0838B940E9323 /* Assets.xcassets */,
+				BA6B936446321A40B7DE0682 /* HushwoodColophon.swift */,
+				0C788E09F57189C8DA7C90A2 /* HushwoodForestBackdrop.swift */,
 				6728BC7A4D8FD0E22EBC5A3E /* Jing.entitlements */,
 				722BE2F4E8BEFD78B7C10E6E /* JingApp.swift */,
 				E50D74AFBE3DD9E71721B013 /* JingArtworks.swift */,
@@ -90,6 +98,7 @@
 			isa = PBXGroup;
 			children = (
 				BC4416CDE6AF420DA231AFCA /* Engine */,
+				D1494595ADC9AA6C3F2CE563 /* LICENSE */,
 				C01ADC8710E26E297086FE8C /* Vendor */,
 				BCBDC58984E5913DA838B088 /* Jing */,
 				6A1BE3C152A3AE36BE5B5740 /* Packages */,
@@ -160,6 +169,7 @@
 			files = (
 				E235BA66B43074558E40438D /* Assets.xcassets in Resources */,
 				411B7EB0FC9C30B111F598C4 /* Engine in Resources */,
+				431F152939960E347C2F6C71 /* LICENSE in Resources */,
 				B0C1062EDBDE9E3A7DF9C0FB /* Vendor in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -171,6 +181,8 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				5C30A3FD79751308A7F59094 /* HushwoodColophon.swift in Sources */,
+				08DA0B769D4487CDDAF067EA /* HushwoodForestBackdrop.swift in Sources */,
 				9CB5F12696BD9337FF80B80D /* JingApp.swift in Sources */,
 				FDEE37956964F0C681E8124B /* JingArtworks.swift in Sources */,
 				3E763BF4E4AAA49488518C8A /* JingChrome.swift in Sources */,

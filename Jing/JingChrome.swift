@@ -429,6 +429,14 @@ enum JingTheme {
         scheme == .dark ? srgb(240, 194, 122, 0.90) : srgb(154, 102, 32, 0.88)
     }
 
+    static func statusSuccess(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? srgb(92, 206, 138) : srgb(42, 158, 92)
+    }
+
+    static func overlay(_ scheme: ColorScheme, _ alpha: Double) -> Color {
+        scheme == .dark ? Color.white.opacity(alpha) : srgb(24, 34, 48, alpha)
+    }
+
     static func sidebarFill(_ scheme: ColorScheme) -> LinearGradient {
         if scheme == .dark {
             return LinearGradient(

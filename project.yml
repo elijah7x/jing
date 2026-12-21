@@ -18,6 +18,8 @@ targets:
       - path: Vendor
         type: folder
         buildPhase: resources
+      - path: LICENSE
+        buildPhase: resources
     entitlements:
       path: Jing/Jing.entitlements
       properties:
