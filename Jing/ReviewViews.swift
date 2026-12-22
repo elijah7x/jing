@@ -3775,6 +3775,95 @@ private struct UninstallAnatomyRowView: View {
     }
 }
 
+// MARK: - Full-Canvas Zen Execution Stage
+
+struct ExecutionFullCanvasStage: View {
+    let page: JingPage
+    let hasTrashedAlert: Bool
+    let progress: String
+
+    @Environment(\.colorScheme) private var scheme
+
+    private var headlineTitle: String {
+        if progress.contains("永久清理") || progress.contains("永久删除") {
+            return "正在永久清理…"
+        }
+        if progress.contains("卸载") {
+            return "正在执行卸载…"
+        }
+        if progress.contains("核验已选") {
+            return "正在核验已选项目…"
+        }
+        return page == .clean ? "正在永久清理…" : "正在移入废纸篓…"
+    }
+
+    private var stepLine: String {
+        let trimmed = progress.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed == headlineTitle {
+            return "请稍候，完成后将显示处理结果"
+        }
+        return trimmed
+    }
+
+    private var showsSecondaryNote: Bool {
+        let trimmed = progress.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty && trimmed != headlineTitle
+    }
+
+    var body: some View {
+        ZStack {
+            VStack(spacing: 16) {
+                Spacer(minLength: 20)
+
+                Group {
+                    switch page {
+                    case .clean:
+                        KaresansuiCleanHeroView(phase: .scanning)
+                    case .uninstall:
+                        SingingBowlUninstallHeroView(hasTrashedAlert: hasTrashedAlert, isLoading: true)
+                    }
+                }
+                .frame(width: 280, height: 168)
+
+                Text(headlineTitle)
+                    .font(JingType.sheetTitle)
+                    .tracking(0.2)
+                    .foregroundStyle(JingPalette.inkPrimary(scheme))
+
+                ZenInkSweepIndicator(width: 220)
+                    .padding(.vertical, 2)
+
+                VStack(spacing: 6) {
+                    Text(stepLine)
+                        .font(JingType.rowTitle)
+                        .foregroundStyle(JingPalette.inkSecondary(scheme))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: 420)
+
+                    if showsSecondaryNote {
+                        Text("请稍候，完成后将显示处理结果")
+                            .font(JingType.caption)
+                            .foregroundStyle(JingPalette.inkTertiary(scheme))
+                    }
+                }
+
+                Spacer(minLength: 24)
+            }
+            .padding(.horizontal, 40)
+            .padding(.bottom, 32)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .overlay(alignment: .topLeading) {
+            CalligraphicJingSignatureView(page: page)
+                .padding(.top, 42)
+                .padding(.leading, 24)
+                .allowsHitTesting(false)
+        }
+    }
+}
+
 // MARK: - In-Window Frosted Confirm Sheet & Results Receipt Overlay
 
 struct ConfirmActionSheet: View {
@@ -3788,6 +3877,7 @@ struct ConfirmActionSheet: View {
     let onCancel: () -> Void
     let onConfirm: () -> Void
 
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorScheme) private var scheme
 
     private var titleText: String {
@@ -3985,17 +4075,22 @@ struct ConfirmActionSheet: View {
         .frame(width: 424)
         .background {
             ZStack {
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(.ultraThinMaterial)
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(Color.white.opacity(scheme == .dark ? 0.02 : 0.22))
+                if reduceTransparency {
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .fill(JingTheme.solidCanvasFallback(scheme))
+                } else {
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .fill(.regularMaterial)
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .fill(JingTheme.modalCardTint(scheme))
+                }
             }
             .overlay(
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .strokeBorder(JingTheme.windowRim(scheme), lineWidth: 1)
+                    .strokeBorder(JingTheme.modalCardBorder(scheme), lineWidth: 1)
             )
         }
-        .shadow(color: Color.black.opacity(scheme == .dark ? 0.30 : 0.09), radius: 24, y: 8)
+        .shadow(color: Color.black.opacity(scheme == .dark ? 0.36 : 0.11), radius: 28, y: 10)
     }
 }
 
@@ -4014,6 +4109,7 @@ struct ResultsReceiptOverlay: View {
     let onDismissMessage: () -> Void
     let onDismiss: () -> Void
 
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorScheme) private var scheme
     @State private var activeTab: ReceiptFilterTab = .all
     @State private var copiedToken: String?
@@ -4326,17 +4422,22 @@ struct ResultsReceiptOverlay: View {
         .frame(width: 560)
         .background {
             ZStack {
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(.ultraThinMaterial)
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(Color.white.opacity(scheme == .dark ? 0.02 : 0.22))
+                if reduceTransparency {
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .fill(JingTheme.solidCanvasFallback(scheme))
+                } else {
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .fill(.regularMaterial)
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .fill(JingTheme.modalCardTint(scheme))
+                }
             }
             .overlay(
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .strokeBorder(JingTheme.windowRim(scheme), lineWidth: 1)
+                    .strokeBorder(JingTheme.modalCardBorder(scheme), lineWidth: 1)
             )
         }
-        .shadow(color: Color.black.opacity(scheme == .dark ? 0.30 : 0.09), radius: 24, y: 8)
+        .shadow(color: Color.black.opacity(scheme == .dark ? 0.36 : 0.11), radius: 28, y: 10)
         .onChange(of: failedItems.count) { _, count in
             if activeTab == .failed && count == 0 { activeTab = .all }
         }

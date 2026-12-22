@@ -575,6 +575,29 @@ enum JingTheme {
         scheme == .dark ? Color.white.opacity(0.12) : Color.white.opacity(0.56)
     }
 
+    static func modalScrim(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? srgb(12, 16, 22, 0.44) : srgb(242, 246, 251, 0.54)
+    }
+
+    static func modalCardTint(_ scheme: ColorScheme) -> LinearGradient {
+        if scheme == .dark {
+            return LinearGradient(
+                colors: [srgb(32, 39, 48, 0.72), srgb(24, 29, 36, 0.66)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        }
+        return LinearGradient(
+            colors: [srgb(252, 254, 255, 0.78), srgb(245, 249, 253, 0.72)],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+    }
+
+    static func modalCardBorder(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color.white.opacity(0.14) : srgb(24, 34, 48, 0.09)
+    }
+
     // Control surface tokens
     static func pillFill(_ scheme: ColorScheme) -> Color {
         scheme == .dark ? Color.white.opacity(0.06) : srgb(36, 54, 74, 0.045)

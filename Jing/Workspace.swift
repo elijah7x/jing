@@ -5,6 +5,7 @@ import SwiftUI
 
 struct Workspace: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorScheme) private var scheme
 
     @State private var model = JingModel()
@@ -94,9 +95,12 @@ struct Workspace: View {
 
     var body: some View {
         let showingConfirm = confirmIntent != nil
-        // The receipt doubles as the in-flight progress card, so a confirmed clean never goes silent.
-        let showingReceipt = (!model.results.isEmpty || model.writing) && !showingConfirm
-        let showingOverlay = showingConfirm || showingReceipt
+        // Initial in-flight execution takes over the whole canvas with the page's zen animation;
+        // completed receipts and in-receipt retries stay in the frosted modal over a deeply blurred backdrop.
+        let showingFullCanvasExecution = model.writing && model.results.isEmpty && !showingConfirm
+        let showingReceiptModal = !model.results.isEmpty && !showingConfirm
+        let showingModalOverlay = showingConfirm || showingReceiptModal
+        let showingOverlay = showingModalOverlay || showingFullCanvasExecution
 
         ZStack {
             JingWindowBackdropView(opacity: preferences.backdropOpacity)
@@ -150,7 +154,7 @@ struct Workspace: View {
                 .zIndex(15)
             }
             .overlay(alignment: .top) {
-                if !showingReceipt, let banner = model.message {
+                if !showingReceiptModal && !showingFullCanvasExecution, let banner = model.message {
                     topMessageBanner(banner: banner)
                         .frame(maxWidth: 560)
                         .padding(.horizontal, 24)
@@ -158,8 +162,27 @@ struct Workspace: View {
                         .transition(reduceMotion ? .identity : .opacity)
                 }
             }
+            .blur(radius: showingOverlay ? 20 : 0)
+            .opacity(showingFullCanvasExecution ? 0 : (showingModalOverlay ? (scheme == .dark ? 0.45 : 0.42) : 1))
+            .scaleEffect(showingOverlay && !reduceMotion ? 0.992 : 1)
+            .allowsHitTesting(!showingOverlay)
             .disabled(showingOverlay)
             .accessibilityHidden(showingOverlay)
+
+            if showingFullCanvasExecution {
+                ExecutionFullCanvasStage(
+                    page: model.page,
+                    hasTrashedAlert: !model.trashApps.isEmpty,
+                    progress: model.progress
+                )
+                .overlay(alignment: .top) {
+                    WindowDragHandleView()
+                        .frame(height: 40)
+                        .frame(maxWidth: .infinity)
+                }
+                .transition(reduceMotion ? .identity : .opacity)
+                .zIndex(30)
+            }
 
             if let intent = confirmIntent {
                 inWindowBackdrop {
@@ -192,7 +215,7 @@ struct Workspace: View {
                 .zIndex(50)
             }
 
-            if showingReceipt {
+            if showingReceiptModal {
                 inWindowBackdrop {
                     let hasActionableIssue = model.results.contains {
                         ReceiptCategory.from($0) == .failed || $0.retryable
@@ -234,6 +257,9 @@ struct Workspace: View {
                 .zIndex(40)
             }
         }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: showingConfirm)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: showingFullCanvasExecution)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: showingReceiptModal)
         .background(JingWindowConfigurator())
         .overlay {
             if #unavailable(macOS 26.0) {
@@ -403,7 +429,11 @@ struct Workspace: View {
     ) -> some View {
         ZStack {
             Rectangle()
-                .fill(Color.black.opacity(scheme == .dark ? 0.26 : 0.07))
+                .fill(
+                    reduceTransparency
+                        ? JingTheme.solidCanvasFallback(scheme).opacity(0.88)
+                        : JingTheme.modalScrim(scheme)
+                )
                 .ignoresSafeArea()
                 .onTapGesture {
                     onDismiss()
