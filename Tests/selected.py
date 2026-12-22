@@ -9,7 +9,8 @@ import tempfile
 import unittest
 
 ENGINE = Path(__file__).resolve().parents[1] / 'Engine'
-BID = 'org.jing.SelectionFixture'
+# Parallel runs need separate ids: a running check matches command lines.
+BID = 'org.jing.SelectionFixture' + os.environ.get('JING_TEST_SHARD', '')
 
 BREW_STUB = """#!/bin/bash
 printf '%s\\n' "$*" >> @LOG@
@@ -509,6 +510,9 @@ class Selection(unittest.TestCase):
         bin_dir = self.home / 'fakebin-simctl'
         bin_dir.mkdir()
         log_file = self.home / 'simctl.log'
+        # The host's own Xcode must not decide this test; the running guard has its own test.
+        (bin_dir / 'pgrep').write_text('#!/bin/bash\nexit 1\n')
+        (bin_dir / 'pgrep').chmod(0o755)
         (bin_dir / 'xcode-select').write_text(f'#!/bin/bash\necho "{dev_dir}"\n')
         (bin_dir / 'xcode-select').chmod(0o755)
         (bin_dir / 'xcrun').write_text(

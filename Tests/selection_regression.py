@@ -13,7 +13,8 @@ import tempfile
 import unittest
 
 ENGINE = Path(__file__).resolve().parents[1] / 'Engine'
-BID = 'org.jing.SelectionRegression'
+# Parallel runs need separate ids: a running check matches command lines.
+BID = 'org.jing.SelectionRegression' + os.environ.get('JING_TEST_SHARD', '')
 
 
 def stamp(path):

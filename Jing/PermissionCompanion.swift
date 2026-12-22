@@ -19,20 +19,20 @@ enum JingPermissionKind: String, CaseIterable, Identifiable, Sendable {
 
     var title: String {
         switch self {
-        case .fullDiskAccess: "完全磁盘访问"
-        case .appManagement: "App 管理"
-        case .finderAutomation: "访达控制"
+        case .fullDiskAccess: String(localized: "完全磁盘访问")
+        case .appManagement: String(localized: "App 管理")
+        case .finderAutomation: String(localized: "访达控制")
         }
     }
 
     var rationale: String {
         switch self {
         case .fullDiskAccess:
-            "扫描应用缓存与卸载残留"
+            String(localized: "扫描应用缓存与卸载残留")
         case .appManagement:
-            "卸载时将应用移入废纸篓"
+            String(localized: "卸载时将应用移入废纸篓")
         case .finderAutomation:
-            "调用访达执行废纸篓移入"
+            String(localized: "调用访达执行废纸篓移入")
         }
     }
 
@@ -131,7 +131,7 @@ final class PermissionCompanionController {
     private static let screenMargin: CGFloat = 12
     private static let glideDuration: TimeInterval = 0.36
     private static let statusPollInterval: TimeInterval = 0.50
-    private static let trackingInterval: TimeInterval = 1.0 / 60.0
+    private static let trackingInterval: TimeInterval = 1.0 / 20.0
     private static let autoDismissDwellNanoseconds: UInt64 = 720_000_000
     private static let hasDraggedOnceKey = "Jing.PermissionCompanion.hasDraggedOnce"
 
@@ -142,14 +142,20 @@ final class PermissionCompanionController {
     @ObservationIgnored private var ghostOverlay: GhostDragOverlayWindow?
     @ObservationIgnored private var spotlightScrim: SpotlightScrimWindow?
     @ObservationIgnored private weak var socketView: DraggableIconNSView?
+    @ObservationIgnored private var visibilityObserverTokens: [NSObjectProtocol] = []
+    @ObservationIgnored private var isPanelOccluded: Bool = false
 
     @ObservationIgnored private var trackingTimer: Timer?
     @ObservationIgnored private var pollTimer: Timer?
+    @ObservationIgnored private var statusRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var statusRefreshInFlight: Bool = false
+    @ObservationIgnored private var statusRefreshQueued: Bool = false
     @ObservationIgnored private var autoDismissTask: Task<Void, Never>?
     @ObservationIgnored private var postDropRefreshTask: Task<Void, Never>?
     @ObservationIgnored private var relaunchFocusTask: Task<Void, Never>?
 
     @ObservationIgnored private var lastKnownSysFrame: NSRect?
+    @ObservationIgnored private var lastAuthPromptVisible: Bool = false
     @ObservationIgnored private var lastTrackingTimestamp: CFTimeInterval = 0
     @ObservationIgnored private var manualOverrideOffset: CGPoint?
     @ObservationIgnored private var isDraggingPanel: Bool = false
@@ -162,6 +168,59 @@ final class PermissionCompanionController {
         hasDraggedOnce = defaults.bool(forKey: Self.hasDraggedOnceKey)
         refreshStatuses()
         registerDarwinTCCObserver(Unmanaged.passUnretained(self).toOpaque())
+        registerAppVisibilityObservers()
+    }
+
+    private func registerAppVisibilityObservers() {
+        let center = NotificationCenter.default
+        let handler: @Sendable (Notification) -> Void = { _ in
+            Task { @MainActor in
+                PermissionCompanionController.shared.handleCompanionVisibilityChanged()
+            }
+        }
+        visibilityObserverTokens.append(
+            center.addObserver(
+                forName: NSApplication.didHideNotification,
+                object: nil,
+                queue: .main,
+                using: handler
+            )
+        )
+        visibilityObserverTokens.append(
+            center.addObserver(
+                forName: NSApplication.didUnhideNotification,
+                object: nil,
+                queue: .main,
+                using: handler
+            )
+        )
+    }
+
+    private var isCompanionVisible: Bool {
+        guard isPresented, let panel, !NSApp.isHidden, panel.isVisible else {
+            return false
+        }
+        return !isPanelOccluded
+    }
+
+    private func handleCompanionVisibilityChanged() {
+        if let panel {
+            isPanelOccluded = !panel.occlusionState.contains(.visible)
+        }
+        if isCompanionVisible {
+            refreshStatuses()
+            startStatusPollTimer()
+            if mode == .docked {
+                startTrackingTimer()
+            }
+        } else {
+            stopTrackingTimer()
+            stopGhostTutorial()
+            if NSApp.isHidden {
+                stopStatusPollTimer()
+                hideSpotlightScrim()
+            }
+        }
     }
 
     private var modeRawValue: String {
@@ -197,16 +256,40 @@ final class PermissionCompanionController {
     }
 
     func refreshStatuses() {
+        if statusRefreshInFlight {
+            statusRefreshQueued = true
+            return
+        }
+        statusRefreshInFlight = true
+
+        applyRefreshedStatuses(
+            fda: Self.probeFullDiskAccess(),
+            appMgmt: Self.probeAppManagement(),
+            finder: nil
+        )
+
+        statusRefreshTask = Task { @MainActor [weak self] in
+            let finder = await Task.detached(priority: .utility) {
+                Self.probeFinderAutomation()
+            }.value
+            guard let self, !Task.isCancelled else { return }
+            self.applyRefreshedStatuses(fda: nil, appMgmt: nil, finder: finder)
+            self.statusRefreshInFlight = false
+            self.statusRefreshTask = nil
+            if self.statusRefreshQueued {
+                self.statusRefreshQueued = false
+                self.refreshStatuses()
+            }
+        }
+    }
+
+    private func applyRefreshedStatuses(fda: Bool?, appMgmt: Bool?, finder: Bool?) {
         let previouslyAllGranted = allGranted
         let previouslyActiveGranted = isGranted(activeKind)
 
-        let fda = Self.probeFullDiskAccess()
-        let appMgmt = Self.probeAppManagement()
-        let finder = Self.probeFinderAutomation()
-
-        if fullDiskAccessGranted != fda { fullDiskAccessGranted = fda }
-        if appManagementGranted != appMgmt { appManagementGranted = appMgmt }
-        if finderAutomationGranted != finder { finderAutomationGranted = finder }
+        if let fda, fullDiskAccessGranted != fda { fullDiskAccessGranted = fda }
+        if let appMgmt, appManagementGranted != appMgmt { appManagementGranted = appMgmt }
+        if let finder, finderAutomationGranted != finder { finderAutomationGranted = finder }
 
         guard isPresented else { return }
 
@@ -217,7 +300,7 @@ final class PermissionCompanionController {
             stopGhostTutorial()
             persistCompanionState()
         } else if previouslyActiveGranted && !nowActiveGranted && mode == .docked {
-            bannerExpanded = true
+            bannerExpanded = activeKind.supportsIconDragDrop
             updateGhostTutorialState()
         }
 
@@ -254,6 +337,7 @@ final class PermissionCompanionController {
         )
         let clampedOrigin = clampOrigin(origin, size: size, within: visible)
         panel.setFrameOrigin(clampedOrigin)
+        isPanelOccluded = false
         panel.orderFrontRegardless()
 
         isPresented = true
@@ -273,20 +357,14 @@ final class PermissionCompanionController {
         stopGhostTutorial()
         hideSpotlightScrim()
         Task.detached(priority: .userInitiated) {
-            let target = NSAppleEventDescriptor(bundleIdentifier: "com.apple.finder")
-            let status: OSStatus
-            if let addressDesc = target.aeDesc {
-                status = AEDeterminePermissionToAutomateTarget(
-                    addressDesc,
-                    AEEventClass(typeWildCard),
-                    AEEventID(typeWildCard),
-                    true
-                )
-            } else {
-                status = OSStatus(errAEEventNotPermitted)
-            }
+            let status = Self.determineFinderAutomationStatus(askUserIfNeeded: true)
             await MainActor.run {
                 let controller = PermissionCompanionController.shared
+                controller.applyRefreshedStatuses(
+                    fda: nil,
+                    appMgmt: nil,
+                    finder: status == OSStatus(noErr)
+                )
                 controller.refreshStatuses()
                 if status != noErr && !controller.finderAutomationGranted {
                     controller.openCompanion(for: .finderAutomation)
@@ -324,6 +402,7 @@ final class PermissionCompanionController {
             panel.setFrameOrigin(clampOrigin(startOrigin, size: size, within: visible))
         }
 
+        isPanelOccluded = false
         panel.orderFrontRegardless()
         panel.resignKey()
         isPresented = true
@@ -335,8 +414,7 @@ final class PermissionCompanionController {
 
         startStatusPollTimer()
 
-        if let sysFrame = Self.findSystemSettingsWindowFrame() {
-            lastKnownSysFrame = sysFrame
+        if let sysFrame = refreshWindowSnapshot() {
             let alignment = computeDockedTargetFrame(for: sysFrame, panelSize: panel.frame.size)
             dockSide = alignment.side
 
@@ -349,7 +427,6 @@ final class PermissionCompanionController {
                 updateGhostTutorialState()
             }
         } else {
-            lastKnownSysFrame = nil
             pendingInitialDockGlide = true
         }
 
@@ -401,13 +478,11 @@ final class PermissionCompanionController {
         isPresented = true
 
         let panel = ensurePanel()
-        if let sysFrame = Self.findSystemSettingsWindowFrame() {
-            lastKnownSysFrame = sysFrame
+        if let sysFrame = refreshWindowSnapshot() {
             let alignment = computeDockedTargetFrame(for: sysFrame, panelSize: panel.frame.size)
             dockSide = alignment.side
             panel.setFrame(alignment.frame, display: true)
         } else {
-            lastKnownSysFrame = nil
             let visible = preferredPresentationVisibleFrame()
             let size = panel.frame.size
             let fallbackOrigin = NSPoint(
@@ -417,6 +492,7 @@ final class PermissionCompanionController {
             panel.setFrameOrigin(clampOrigin(fallbackOrigin, size: size, within: visible))
         }
 
+        isPanelOccluded = false
         panel.orderFrontRegardless()
         panel.resignKey()
 
@@ -455,6 +531,7 @@ final class PermissionCompanionController {
         manualOverrideOffset = nil
         manualReplayRequested = false
         lastKnownSysFrame = nil
+        lastAuthPromptVisible = false
         glideGeneration &+= 1
 
         panel?.orderOut(nil)
@@ -518,7 +595,7 @@ final class PermissionCompanionController {
     }
 
     func handleHeaderDragMoved(panelFrame: NSRect) {
-        guard mode == .docked, let sysFrame = lastKnownSysFrame ?? Self.findSystemSettingsWindowFrame() else {
+        guard mode == .docked, let sysFrame = lastKnownSysFrame ?? refreshWindowSnapshot() else {
             return
         }
         lastKnownSysFrame = sysFrame
@@ -544,7 +621,7 @@ final class PermissionCompanionController {
         isLifted = true
         stopGhostTutorial()
 
-        if let sysFrame = Self.findSystemSettingsWindowFrame() ?? lastKnownSysFrame {
+        if let sysFrame = refreshWindowSnapshot() ?? lastKnownSysFrame {
             lastKnownSysFrame = sysFrame
             let cutout = Self.estimatedPrivacyTableRect(in: sysFrame)
             let isInside = cutout.contains(screenPoint)
@@ -553,7 +630,7 @@ final class PermissionCompanionController {
     }
 
     func handleIconDragMoved(to screenPoint: NSPoint) {
-        guard let sysFrame = Self.findSystemSettingsWindowFrame() ?? lastKnownSysFrame else {
+        guard let sysFrame = lastKnownSysFrame ?? refreshWindowSnapshot() else {
             hideSpotlightScrim()
             return
         }
@@ -567,7 +644,7 @@ final class PermissionCompanionController {
         isLifted = false
         hideSpotlightScrim()
 
-        let sysFrame = Self.findSystemSettingsWindowFrame() ?? lastKnownSysFrame
+        let sysFrame = refreshWindowSnapshot() ?? lastKnownSysFrame
         let droppedInsideSystemSettings: Bool = {
             guard let sysFrame else { return false }
             let cutout = Self.estimatedPrivacyTableRect(in: sysFrame)
@@ -691,16 +768,21 @@ final class PermissionCompanionController {
         return false
     }
 
-    private static func probeFinderAutomation() -> Bool {
+    nonisolated private static func determineFinderAutomationStatus(askUserIfNeeded: Bool) -> OSStatus {
         let target = NSAppleEventDescriptor(bundleIdentifier: "com.apple.finder")
-        guard let addressDesc = target.aeDesc else { return false }
-        let status = AEDeterminePermissionToAutomateTarget(
+        guard let addressDesc = target.aeDesc else {
+            return OSStatus(errAEEventNotPermitted)
+        }
+        return AEDeterminePermissionToAutomateTarget(
             addressDesc,
             AEEventClass(typeWildCard),
             AEEventID(typeWildCard),
-            false
+            askUserIfNeeded
         )
-        return status == OSStatus(noErr)
+    }
+
+    nonisolated private static func probeFinderAutomation() -> Bool {
+        determineFinderAutomationStatus(askUserIfNeeded: false) == OSStatus(noErr)
     }
 
     /// Real-time silent detection for App Management (`kTCCServiceSystemPolicyAppBundles`) via TCC preflight.
@@ -712,20 +794,33 @@ final class PermissionCompanionController {
 
     // MARK: System Settings Window Detection & Coordinate Conversion
 
-    /// Returns the frontmost main System Settings window frame converted from Quartz top-left
-    /// global coordinates into AppKit Cocoa bottom-left screen coordinates.
-    private static func findSystemSettingsWindowFrame() -> NSRect? {
+    private struct WindowListSnapshot {
+        let systemSettingsFrame: NSRect?
+        let isAuthPromptVisible: Bool
+    }
+
+    private static let authPromptOwners: Set<String> = [
+        "SecurityAgent",
+        "coreautha",
+        "LocalAuthenticationRemoteService",
+        "UniversalAccessAuthWarn"
+    ]
+
+    /// Inspects on-screen windows with at most one `CGWindowListCopyWindowInfo` call, returning
+    /// the frontmost main System Settings window frame (in AppKit screen coordinates) and whether
+    /// a macOS authentication prompt is currently visible.
+    private static func inspectOnScreenWindows() -> WindowListSnapshot {
         let runningApps = NSRunningApplication.runningApplications(
             withBundleIdentifier: "com.apple.systempreferences"
         )
         guard let sysApp = runningApps.first, !sysApp.isHidden else {
-            return nil
+            return WindowListSnapshot(systemSettingsFrame: nil, isAuthPromptVisible: false)
         }
 
         let targetPID = sysApp.processIdentifier
         let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
         guard let windowList = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
-            return nil
+            return WindowListSnapshot(systemSettingsFrame: nil, isAuthPromptVisible: false)
         }
 
         // Primary display (origin == .zero in Cocoa) defines the Quartz Y-axis reference height
@@ -733,33 +828,51 @@ final class PermissionCompanionController {
             ?? NSScreen.main?.frame.height
             ?? 900.0
 
+        var sysFrame: NSRect?
+        var authVisible = false
+
         for entry in windowList {
-            guard let ownerPID = (entry[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
-                  ownerPID == targetPID
-            else { continue }
+            if !authVisible,
+               let owner = entry[kCGWindowOwnerName as String] as? String,
+               authPromptOwners.contains(owner) {
+                authVisible = true
+            }
 
-            let layer = (entry[kCGWindowLayer as String] as? NSNumber)?.intValue ?? -1
-            guard layer == 0 else { continue }
+            if sysFrame == nil,
+               let ownerPID = (entry[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+               ownerPID == targetPID {
+                let layer = (entry[kCGWindowLayer as String] as? NSNumber)?.intValue ?? -1
+                let alpha = (entry[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0
+                if layer == 0,
+                   alpha > 0.05,
+                   let boundsDict = entry[kCGWindowBounds as String] as? NSDictionary,
+                   let cgRect = CGRect(dictionaryRepresentation: boundsDict),
+                   // Guard against Stage Manager left-strip thumbnails, popovers, and mini sheets
+                   cgRect.width >= 420,
+                   cgRect.height >= 320 {
+                    sysFrame = NSRect(
+                        x: cgRect.origin.x,
+                        y: primaryScreenHeight - cgRect.origin.y - cgRect.size.height,
+                        width: cgRect.size.width,
+                        height: cgRect.size.height
+                    )
+                }
+            }
 
-            let alpha = (entry[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0
-            guard alpha > 0.05 else { continue }
-
-            guard let boundsDict = entry[kCGWindowBounds as String] as? NSDictionary,
-                  let cgRect = CGRect(dictionaryRepresentation: boundsDict)
-            else { continue }
-
-            // Guard against Stage Manager left-strip thumbnails, popovers, and mini sheets
-            guard cgRect.width >= 420, cgRect.height >= 320 else { continue }
-
-            return NSRect(
-                x: cgRect.origin.x,
-                y: primaryScreenHeight - cgRect.origin.y - cgRect.size.height,
-                width: cgRect.size.width,
-                height: cgRect.size.height
-            )
+            if sysFrame != nil && authVisible {
+                break
+            }
         }
 
-        return nil
+        return WindowListSnapshot(systemSettingsFrame: sysFrame, isAuthPromptVisible: authVisible)
+    }
+
+    @discardableResult
+    private func refreshWindowSnapshot() -> NSRect? {
+        let snapshot = Self.inspectOnScreenWindows()
+        lastKnownSysFrame = snapshot.systemSettingsFrame
+        lastAuthPromptVisible = snapshot.isAuthPromptVisible
+        return snapshot.systemSettingsFrame
     }
 
     /// Estimates the right-pane privacy app table rect inside macOS 14/15 System Settings (Cocoa coordinates).
@@ -858,6 +971,12 @@ final class PermissionCompanionController {
         guard let panel else { return }
         glideGeneration &+= 1
         let expectedGeneration = glideGeneration
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            isGliding = false
+            panel.setFrame(targetFrame, display: true)
+            updateGhostTutorialState()
+            return
+        }
         isGliding = true
         stopGhostTutorial()
 
@@ -877,10 +996,10 @@ final class PermissionCompanionController {
         })
     }
 
-    // MARK: Live Tracking Loop (Active ONLY while isPresented && mode == .docked)
+    // MARK: Live Tracking Loop (Active ONLY while isPresented && mode == .docked && visible)
 
     private func startTrackingTimer() {
-        guard isPresented, mode == .docked else {
+        guard isPresented, mode == .docked, isCompanionVisible else {
             stopTrackingTimer()
             return
         }
@@ -892,7 +1011,7 @@ final class PermissionCompanionController {
                 self?.tickWindowTracking()
             }
         }
-        timer.tolerance = 0.004
+        timer.tolerance = 0.01
         RunLoop.main.add(timer, forMode: .common)
         trackingTimer = timer
     }
@@ -903,22 +1022,20 @@ final class PermissionCompanionController {
     }
 
     private func tickWindowTracking() {
-        guard isPresented, mode == .docked, let panel else {
+        guard isPresented, mode == .docked, isCompanionVisible, let panel else {
             stopTrackingTimer()
-            return
-        }
-
-        let now = CACurrentMediaTime()
-        let dt = min(0.05, max(0.001, now - lastTrackingTimestamp))
-        lastTrackingTimestamp = now
-
-        guard let sysFrame = Self.findSystemSettingsWindowFrame() else {
-            lastKnownSysFrame = nil
             stopGhostTutorial()
             return
         }
 
-        lastKnownSysFrame = sysFrame
+        let now = CACurrentMediaTime()
+        let dt = min(0.10, max(0.001, now - lastTrackingTimestamp))
+        lastTrackingTimestamp = now
+
+        guard let sysFrame = refreshWindowSnapshot() else {
+            stopGhostTutorial()
+            return
+        }
 
         if pendingInitialDockGlide {
             pendingInitialDockGlide = false
@@ -943,11 +1060,15 @@ final class PermissionCompanionController {
         let distance = hypot(dx, dy)
 
         if distance > 0.5 {
-            let factor = 1.0 - exp(-28.0 * dt)
-            let nextOrigin = distance < 1.2
-                ? alignment.frame.origin
-                : NSPoint(x: currentOrigin.x + dx * factor, y: currentOrigin.y + dy * factor)
-            panel.setFrameOrigin(nextOrigin)
+            if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                panel.setFrameOrigin(alignment.frame.origin)
+            } else {
+                let factor = 1.0 - exp(-28.0 * dt)
+                let nextOrigin = distance < 1.2
+                    ? alignment.frame.origin
+                    : NSPoint(x: currentOrigin.x + dx * factor, y: currentOrigin.y + dy * factor)
+                panel.setFrameOrigin(nextOrigin)
+            }
         }
 
         updateGhostTutorialState()
@@ -997,39 +1118,19 @@ final class PermissionCompanionController {
     private func shouldRunGhostTutorial() -> Bool {
         guard isPresented,
               mode == .docked,
+              isCompanionVisible,
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
               activeKind.supportsIconDragDrop,
               !isLifted,
               !isDraggingPanel,
               !isGliding,
               !isGranted(activeKind),
               lastKnownSysFrame != nil,
-              !Self.isSystemAuthPromptVisible()
+              !lastAuthPromptVisible
         else {
             return false
         }
         return !hasDraggedOnce || manualReplayRequested
-    }
-
-    /// Detects active macOS SecurityAgent / LocalAuthentication password/TouchID prompts
-    /// so no floating tutorial overlay ever sits above an authentication dialog.
-    private static func isSystemAuthPromptVisible() -> Bool {
-        let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
-        guard let windowList = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
-            return false
-        }
-        let authOwners: Set<String> = [
-            "SecurityAgent",
-            "coreautha",
-            "LocalAuthenticationRemoteService",
-            "UniversalAccessAuthWarn"
-        ]
-        for entry in windowList {
-            if let owner = entry[kCGWindowOwnerName as String] as? String,
-               authOwners.contains(owner) {
-                return true
-            }
-        }
-        return false
     }
 
     private func updateGhostTutorialState() {
@@ -1122,6 +1223,18 @@ final class PermissionCompanionController {
         hostingView.frame = NSRect(origin: .zero, size: rect.size)
         hostingView.autoresizingMask = [.width, .height]
         newPanel.contentView = hostingView
+
+        visibilityObserverTokens.append(
+            NotificationCenter.default.addObserver(
+                forName: NSWindow.didChangeOcclusionStateNotification,
+                object: newPanel,
+                queue: .main
+            ) { _ in
+                Task { @MainActor in
+                    PermissionCompanionController.shared.handleCompanionVisibilityChanged()
+                }
+            }
+        )
 
         panel = newPanel
         return newPanel
@@ -1249,19 +1362,18 @@ private final class CompanionPanel: NSPanel {
 @MainActor
 private struct PermissionCompanionCardView: View {
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     let controller: PermissionCompanionController
 
     @State private var closeHovered = false
 
     private var showDragReplayButton: Bool {
-        controller.mode == .docked
+        !reduceMotion
+            && controller.mode == .docked
             && controller.activeKind.supportsIconDragDrop
             && !controller.isGranted(controller.activeKind)
-    }
-
-    private var guideSideWord: String {
-        controller.dockSide == .left ? "右侧" : "左侧"
     }
 
     private var hasRemainingDragPermission: Bool {
@@ -1270,16 +1382,22 @@ private struct PermissionCompanionCardView: View {
 
     private var promptLineText: String {
         if controller.allGranted {
-            return "全部权限已开启，可关闭此窗口"
+            return String(localized: "全部权限已开启，可关闭此窗口")
         }
         if controller.mode == .docked && !controller.isGranted(controller.activeKind) {
-            return controller.activeKind.supportsIconDragDrop
-                ? "将图标拖入\(guideSideWord)列表并开启开关"
-                : "在\(guideSideWord)列表中开启 Jing 的访达权限"
+            let onRight = controller.dockSide == .left
+            if controller.activeKind.supportsIconDragDrop {
+                return onRight
+                    ? String(localized: "将图标拖入右侧列表并开启开关")
+                    : String(localized: "将图标拖入左侧列表并开启开关")
+            }
+            return onRight
+                ? String(localized: "在右侧列表中开启 Jing 的访达权限")
+                : String(localized: "在左侧列表中开启 Jing 的访达权限")
         }
         return hasRemainingDragPermission
-            ? "点击下方「授权」继续"
-            : "点击「授权」以允许 Jing 控制访达"
+            ? String(localized: "点击下方「授权」继续")
+            : String(localized: "点击「授权」以允许 Jing 控制访达")
     }
 
     var body: some View {
@@ -1327,7 +1445,9 @@ private struct PermissionCompanionCardView: View {
         .padding(.horizontal, 18)
         .padding(.bottom, 18)
         .background {
-            if #available(macOS 26.0, *) {
+            if reduceTransparency {
+                shape.fill(JingTheme.solidCanvasFallback(scheme))
+            } else if #available(macOS 26.0, *) {
                 shape
                     .fill(.clear)
                     .glassEffect(in: shape)
@@ -1347,7 +1467,9 @@ private struct PermissionCompanionCardView: View {
             }
         }
         .overlay {
-            if #unavailable(macOS 26.0) {
+            if reduceTransparency {
+                shape.strokeBorder(JingTheme.settingsHairline(scheme), lineWidth: 1)
+            } else if #unavailable(macOS 26.0) {
                 shape.strokeBorder(JingTheme.windowRim(scheme), lineWidth: 1)
             }
         }
@@ -1366,12 +1488,19 @@ private struct PermissionCompanionCardView: View {
             .frame(width: 80, height: 80)
             .padding(.top, 24)
             .padding(.bottom, 14)
+            .accessibilityLabel("Jing 应用图标")
+            .accessibilityHint(
+                controller.mode == .modal
+                    ? String(localized: "点按开始配置权限，或将图标拖入系统设置隐私列表")
+                    : String(localized: "将图标拖入系统设置隐私列表以授予\(controller.activeKind.title)")
+            )
 
             HStack(alignment: .center, spacing: 5) {
                 Text(promptLineText)
                     .font(JingType.body)
                     .foregroundStyle(JingTheme.inkSecondary(scheme))
-                    .lineLimit(1)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
 
                 if showDragReplayButton {
                     Button {
@@ -1379,12 +1508,13 @@ private struct PermissionCompanionCardView: View {
                     } label: {
                         Image(systemName: "arrow.counterclockwise")
                             .font(JingType.micro)
-                            .foregroundStyle(JingTheme.inkTertiary(scheme))
+                            .foregroundStyle(JingTheme.inkSecondary(scheme))
                             .frame(width: 20, height: 20)
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
                     .help("重播拖拽示意")
+                    .accessibilityLabel("重播拖拽示意")
                 }
             }
         }
@@ -1447,8 +1577,10 @@ private struct PermissionCompanionCardView: View {
                 Image(systemName: kind.symbolName)
                     .font(JingType.body)
                     .foregroundStyle(JingTheme.inkSecondary(scheme))
+                    .accessibilityHidden(true)
             }
             .frame(width: 32, height: 32)
+            .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(kind.title)
@@ -1458,7 +1590,7 @@ private struct PermissionCompanionCardView: View {
                 Text(kind.rationale)
                     .font(JingType.caption)
                     .foregroundStyle(JingTheme.inkSecondary(scheme))
-                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -1466,18 +1598,22 @@ private struct PermissionCompanionCardView: View {
                 grantedPill
             } else {
                 JingCapsuleButton(
-                    "授权",
+                    String(localized: "授权"),
                     scale: .small,
                     prominent: isActiveTarget
                 ) {
                     controller.requestPermission(kind)
                 }
+                .accessibilityLabel("授权\(kind.title)")
+                .accessibilityAddTraits(isActiveTarget ? .isSelected : [])
             }
         }
         .padding(.horizontal, 13)
         .padding(.vertical, 9)
         .frame(minHeight: 52)
         .background(isActiveTarget ? JingTheme.rowSelected(scheme) : Color.clear)
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(isActiveTarget ? .isSelected : [])
     }
 
     private var grantedPill: some View {
@@ -1495,6 +1631,8 @@ private struct PermissionCompanionCardView: View {
         .overlay(
             Capsule().strokeBorder(JingTheme.settingsHairline(scheme), lineWidth: 1)
         )
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("已授权")
     }
 }
 
@@ -1659,6 +1797,15 @@ final class DraggableIconNSView: NSView, NSDraggingSource {
 
     override var isOpaque: Bool { false }
     override var mouseDownCanMoveWindow: Bool { false }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+    override func accessibilityLabel() -> String? { String(localized: "Jing 应用图标") }
+
+    override func accessibilityPerformPress() -> Bool {
+        onClick?()
+        return true
+    }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
@@ -2166,12 +2313,17 @@ private final class SpotlightScrimWindow: NSWindow {
         scrimView.update(cutoutRect: localCutout, hoveringTarget: hoveringTarget)
 
         if !isVisible {
-            alphaValue = 0
-            orderFrontRegardless()
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.14
-                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                self.animator().alphaValue = 1
+            if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                alphaValue = 1
+                orderFrontRegardless()
+            } else {
+                alphaValue = 0
+                orderFrontRegardless()
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = 0.14
+                    context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    self.animator().alphaValue = 1
+                }
             }
         }
     }

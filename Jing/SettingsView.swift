@@ -10,9 +10,28 @@ struct JingSettingsView: View {
     let permissions: PermissionCompanionController
     let protectedEntries: [JingProtectedEntry]
     @Binding var showingHushwood: Bool
+    let canInstallUpdate: @MainActor () -> Bool
     let onRemoveProtectedEntry: (JingProtectedEntry) -> Void
     let onBack: () -> Void
     private var updater: JingUpdater { JingUpdater.shared }
+
+    init(
+        preferences: JingPreferences,
+        permissions: PermissionCompanionController,
+        protectedEntries: [JingProtectedEntry],
+        showingHushwood: Binding<Bool>,
+        canInstallUpdate: @escaping @MainActor () -> Bool = { true },
+        onRemoveProtectedEntry: @escaping (JingProtectedEntry) -> Void,
+        onBack: @escaping () -> Void
+    ) {
+        self.preferences = preferences
+        self.permissions = permissions
+        self.protectedEntries = protectedEntries
+        self._showingHushwood = showingHushwood
+        self.canInstallUpdate = canInstallUpdate
+        self.onRemoveProtectedEntry = onRemoveProtectedEntry
+        self.onBack = onBack
+    }
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -26,12 +45,20 @@ struct JingSettingsView: View {
     @State private var isTotemHovering = false
     @State private var updatePrefsExpanded = false
     @State private var creditsExpanded = false
+    @State private var installDeferredNoteVisible = false
+
+    private func accessibleWarningText(_ scheme: ColorScheme) -> Color {
+        scheme == .dark
+            ? JingTheme.amberText(scheme)
+            : Color(.sRGB, red: 126 / 255.0, green: 78 / 255.0, blue: 14 / 255.0)
+    }
 
     private func sectionTitle(_ text: String) -> some View {
         Text(text)
             .font(JingType.sectionTitle)
             .foregroundStyle(JingTheme.inkSecondary(scheme))
             .padding(.leading, 4)
+            .accessibilityAddTraits(.isHeader)
     }
 
     var body: some View {
@@ -46,15 +73,16 @@ struct JingSettingsView: View {
 
                     if showingHushwood {
                         VStack(alignment: .leading, spacing: 8) {
-                            WhisperBackButton(title: "设置") {
+                            WhisperBackButton(destination: .settings) {
                                 runAnimated(.easeOut(duration: 0.18), reduceMotion: reduceMotion) {
                                     showingHushwood = false
                                 }
                             }
                             .padding(.leading, -6)
 
-                            HushwoodStudioPage()
+                            HushwoodStudioPage(isPageVisible: showingHushwood)
                         }
+                        .environment(\.hushwoodPageVisible, showingHushwood)
                         .frame(maxWidth: 640, alignment: .leading)
                         .padding(.horizontal, 36)
                         .padding(.top, 44)
@@ -64,7 +92,7 @@ struct JingSettingsView: View {
                     } else {
                         VStack(alignment: .leading, spacing: 30) {
                             HStack(alignment: .center, spacing: 12) {
-                                WhisperBackButton(action: onBack)
+                                WhisperBackButton(destination: .workspace, action: onBack)
                                     .padding(.leading, -6)
 
                                 Spacer(minLength: 12)
@@ -86,6 +114,7 @@ struct JingSettingsView: View {
 
                             aboutSection
                         }
+                        .environment(\.hushwoodPageVisible, !showingHushwood)
                         .frame(maxWidth: 500, alignment: .leading)
                         .padding(.horizontal, 36)
                         .padding(.top, 44)
@@ -99,6 +128,10 @@ struct JingSettingsView: View {
                 proxy.scrollTo("settingsScrollTop", anchor: .top)
             }
         }
+        .observingHushwoodWindowVisibility()
+        .onChange(of: updater.phase) { _, _ in
+            installDeferredNoteVisible = false
+        }
         .onAppear {
             permissions.refreshStatuses()
         }
@@ -106,7 +139,7 @@ struct JingSettingsView: View {
 
     private func appearanceSection(backdropOpacity: Binding<Double>) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionTitle("外观")
+            sectionTitle(String(localized: "外观"))
 
             JingFlatSettingsTray(padding: 0, cornerRadius: 16) {
                 HStack(alignment: .center, spacing: 16) {
@@ -117,8 +150,8 @@ struct JingSettingsView: View {
 
                         Text(
                             reduceTransparency
-                                ? "系统已开启「降低透明度」，当前使用纯色背景"
-                                : "调节窗口背景的通透程度"
+                                ? String(localized: "系统已开启「降低透明度」，当前使用纯色背景")
+                                : String(localized: "调节窗口背景的通透程度")
                         )
                         .font(JingType.caption)
                         .foregroundStyle(JingTheme.inkSecondary(scheme))
@@ -146,7 +179,7 @@ struct JingSettingsView: View {
 
     private var permissionsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionTitle("权限")
+            sectionTitle(String(localized: "权限"))
 
             JingFlatSettingsTray(padding: 0, cornerRadius: 16) {
                 VStack(spacing: 0) {
@@ -192,14 +225,14 @@ struct JingSettingsView: View {
 
                     Text(
                         permissions.allGranted
-                            ? "完全磁盘访问、App 管理与访达控制均已授权"
-                            : "仍有权限未开启，部分扫描或卸载将受限"
+                            ? String(localized: "完全磁盘访问、App 管理与访达控制均已授权")
+                            : String(localized: "仍有权限未开启，部分扫描或卸载将受限")
                     )
                     .font(JingType.caption)
                     .foregroundStyle(
-                        permissions.allGranted ? JingTheme.inkSecondary(scheme) : JingTheme.amberText(scheme)
+                        permissions.allGranted ? JingTheme.inkSecondary(scheme) : accessibleWarningText(scheme)
                     )
-                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -212,9 +245,10 @@ struct JingSettingsView: View {
                         Image(systemName: "chevron.right")
                             .font(.system(size: 10.5, weight: .semibold))
                             .foregroundStyle(
-                                permissionsHeaderHovered ? JingTheme.inkPrimary(scheme) : JingTheme.inkTertiary(scheme)
+                                permissionsHeaderHovered ? JingTheme.inkPrimary(scheme) : JingTheme.inkSecondary(scheme)
                             )
                             .rotationEffect(.degrees(permissionsExpanded ? 90 : 0))
+                            .accessibilityHidden(true)
                     }
                 }
             }
@@ -227,15 +261,17 @@ struct JingSettingsView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(!permissions.allGranted)
         .onHover { permissionsHeaderHovered = $0 }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: permissionsHeaderHovered)
-        .help(permissions.allGranted ? (permissionsExpanded ? "收起" : "展开查看各项权限") : "")
-        .accessibilityLabel(permissions.allGranted ? "系统权限均已授权" : "系统权限未全部授权")
+        .help(permissions.allGranted ? (permissionsExpanded ? String(localized: "收起") : String(localized: "展开查看各项权限")) : "")
+        .accessibilityLabel(permissions.allGranted ? String(localized: "系统权限均已授权") : String(localized: "系统权限未全部授权"))
+        .accessibilityValue(permissions.allGranted ? (permissionsExpanded ? String(localized: "已展开") : String(localized: "已收起")) : String(localized: "有权限未开启"))
     }
 
     private var whitelistSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionTitle("保护清单")
+            sectionTitle(String(localized: "保护清单"))
 
             JingFlatSettingsTray(padding: 0, cornerRadius: 16) {
                 VStack(spacing: 0) {
@@ -276,14 +312,12 @@ struct JingSettingsView: View {
 
                     Text(
                         protectedEntries.isEmpty
-                            ? "暂无保护规则，可在扫描结果行右侧点击盾牌添加"
-                            : "已保护 \(protectedEntries.count) 条规则，清理与卸载时将自动跳过"
+                            ? String(localized: "暂无保护规则，可在扫描结果行右侧点击盾牌添加")
+                            : String(localized: "已保护 \(protectedEntries.count) 条规则，清理与卸载时将自动跳过")
                     )
                     .font(JingType.caption)
                     .monospacedDigit()
-                    .foregroundStyle(
-                        protectedEntries.isEmpty ? JingTheme.inkTertiary(scheme) : JingTheme.inkSecondary(scheme)
-                    )
+                    .foregroundStyle(JingTheme.inkSecondary(scheme))
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -297,9 +331,10 @@ struct JingSettingsView: View {
                         Image(systemName: "chevron.right")
                             .font(.system(size: 10.5, weight: .semibold))
                             .foregroundStyle(
-                                whitelistHeaderHovered ? JingTheme.inkPrimary(scheme) : JingTheme.inkTertiary(scheme)
+                                whitelistHeaderHovered ? JingTheme.inkPrimary(scheme) : JingTheme.inkSecondary(scheme)
                             )
                             .rotationEffect(.degrees(whitelistExpanded ? 90 : 0))
+                            .accessibilityHidden(true)
                     }
                     .fixedSize()
                 }
@@ -316,32 +351,34 @@ struct JingSettingsView: View {
         .disabled(protectedEntries.isEmpty)
         .onHover { whitelistHeaderHovered = $0 }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: whitelistHeaderHovered)
-        .help(protectedEntries.isEmpty ? "" : (whitelistExpanded ? "收起" : "展开查看保护规则"))
+        .help(protectedEntries.isEmpty ? "" : (whitelistExpanded ? String(localized: "收起") : String(localized: "展开查看保护规则")))
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(protectedEntries.isEmpty ? String(localized: "暂无规则") : (whitelistExpanded ? String(localized: "已展开") : String(localized: "已收起")))
     }
 
     private var aboutSection: some View {
         VStack(alignment: .leading, spacing: 14) {
-            sectionTitle("关于")
+            sectionTitle(String(localized: "关于"))
 
             colophonHeaderRow
 
             VStack(alignment: .leading, spacing: 10) {
                 ColophonMistDisclosureTray(
-                    title: "更新偏好",
-                    summary: preferences.autoUpdateEnabled ? "自动更新" : "手动检查",
+                    title: String(localized: "更新偏好"),
+                    summary: preferences.autoUpdateEnabled ? String(localized: "自动检查") : String(localized: "手动检查"),
                     isExpanded: updatePrefsExpanded,
                     onToggle: { updatePrefsExpanded.toggle() }
                 ) {
                     HStack(alignment: .center, spacing: 16) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("自动更新")
+                            Text("自动检查更新")
                                 .font(JingType.settingTitle)
                                 .foregroundStyle(JingTheme.inkPrimary(scheme))
 
                             Text(
                                 preferences.autoUpdateEnabled
-                                    ? "在后台检查新版本，并在 Jing 闲置时自动安装"
-                                    : "仅在手动点击「检查更新」时检查并安装新版本"
+                                    ? String(localized: "Jing 会在后台向 GitHub 查询最新版本，仅在你点击后才会安装")
+                                    : String(localized: "仅在点击「检查更新」时向 GitHub 查询最新版本，点击后才会安装")
                             )
                             .font(JingType.caption)
                             .foregroundStyle(JingTheme.inkSecondary(scheme))
@@ -354,14 +391,14 @@ struct JingSettingsView: View {
                             .toggleStyle(.switch)
                             .controlSize(.small)
                             .tint(JingTheme.inkPrimary(scheme).opacity(scheme == .dark ? 0.72 : 0.60))
-                            .accessibilityLabel("自动更新")
+                            .accessibilityLabel("自动检查更新")
                     }
                     .padding(.top, 2)
                 }
 
                 ColophonMistDisclosureTray(
-                    title: "致谢与许可",
-                    summary: "Mole · GPL-3.0 开源声明",
+                    title: String(localized: "致谢与许可"),
+                    summary: String(localized: "Mole · GPL-3.0 开源声明"),
                     isExpanded: creditsExpanded,
                     onToggle: { creditsExpanded.toggle() }
                 ) {
@@ -398,7 +435,7 @@ struct JingSettingsView: View {
                     Text(verbatim: "(\(updater.currentBuild))")
                         .font(JingType.secondary)
                         .monospacedDigit()
-                        .foregroundStyle(JingTheme.inkSecondary(scheme).opacity(0.7))
+                        .foregroundStyle(JingTheme.inkSecondary(scheme))
                 }
                 .lineLimit(1)
 
@@ -420,7 +457,7 @@ struct JingSettingsView: View {
         case .idle:
             Text("检查并安装新版本")
                 .foregroundStyle(JingTheme.inkSecondary(scheme))
-                .lineLimit(1)
+                .fixedSize(horizontal: false, vertical: true)
 
         case .checking:
             HStack(spacing: 6) {
@@ -430,20 +467,28 @@ struct JingSettingsView: View {
                     .frame(width: 12, height: 12)
                 Text("正在检查更新…")
                     .foregroundStyle(JingTheme.inkSecondary(scheme))
-                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
         case .upToDate:
-            statusDotLine(color: JingTheme.statusSuccess(scheme), text: "已是最新版本")
+            statusDotLine(color: JingTheme.statusSuccess(scheme), text: String(localized: "已是最新版本"))
 
         case .available(let release):
-            statusDotLine(color: JingTheme.accent(scheme), text: availableUpdateText(release))
+            VStack(alignment: .leading, spacing: 3) {
+                statusDotLine(color: JingTheme.accent(scheme), text: availableUpdateText(release))
+                if installDeferredNoteVisible {
+                    Text("请先等待当前操作完成后再安装更新")
+                        .font(JingType.caption)
+                        .foregroundStyle(accessibleWarningText(scheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
 
         case .downloading(let progress, let release):
             VStack(alignment: .leading, spacing: 6) {
                 Text("正在下载 \(normalizedVersion(release.version)) · \(Int(round(min(max(progress, 0), 1) * 100)))%")
                     .foregroundStyle(JingTheme.inkSecondary(scheme))
-                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
                 ColophonSlimProgressBar(progress: progress)
                     .frame(maxWidth: 180)
             }
@@ -456,15 +501,15 @@ struct JingSettingsView: View {
                     .frame(width: 12, height: 12)
                 Text("正在校验并安装 \(normalizedVersion(release.version))…")
                     .foregroundStyle(JingTheme.inkSecondary(scheme))
-                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
         case .failed(let message):
-            statusDotLine(color: JingTheme.amberText(scheme), text: message, lineLimit: 2)
+            statusDotLine(color: accessibleWarningText(scheme), text: message, lineLimit: 5)
         }
     }
 
-    private func statusDotLine(color: Color, text: String, lineLimit: Int = 1) -> some View {
+    private func statusDotLine(color: Color, text: String, lineLimit: Int = 2) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             Circle()
                 .fill(color)
@@ -490,32 +535,36 @@ struct JingSettingsView: View {
         let version = normalizedVersion(release.version)
         if let size = release.expectedSize, size > 0 {
             let formattedSize = ByteCountFormatStyle(style: .file).format(size)
-            return "发现新版本 \(version) · \(formattedSize)"
+            return String(localized: "发现新版本 \(version) · \(formattedSize)")
         }
-        return "发现新版本 \(version)"
+        return String(localized: "发现新版本 \(version)")
     }
 
     @ViewBuilder
     private var colophonUpdateActionControl: some View {
         switch updater.phase {
         case .idle, .upToDate:
-            ColophonActionCapsuleButton("检查更新") {
+            ColophonActionCapsuleButton(String(localized: "检查更新")) {
                 updater.checkForUpdates()
             }
         case .checking:
-            ColophonActionCapsuleButton("检查中…", disabled: true) {}
+            ColophonActionCapsuleButton(String(localized: "检查中…"), disabled: true) {}
         case .installing:
-            ColophonActionCapsuleButton("安装中…", disabled: true) {}
+            ColophonActionCapsuleButton(String(localized: "安装中…"), disabled: true) {}
         case .available:
-            ColophonActionCapsuleButton("立即更新", prominent: true) {
-                updater.installAvailableUpdate()
+            ColophonActionCapsuleButton(String(localized: "立即更新"), prominent: true) {
+                if updater.installAvailableUpdate(canInstall: canInstallUpdate) {
+                    installDeferredNoteVisible = false
+                } else if case .available = updater.phase {
+                    installDeferredNoteVisible = true
+                }
             }
         case .downloading:
-            ColophonActionCapsuleButton("取消") {
+            ColophonActionCapsuleButton(String(localized: "取消")) {
                 updater.cancelDownload()
             }
         case .failed:
-            ColophonActionCapsuleButton("重试") {
+            ColophonActionCapsuleButton(String(localized: "重试")) {
                 updater.checkForUpdates()
             }
         }
@@ -561,7 +610,7 @@ private struct JingOpacitySlider: View {
                                 .foregroundStyle(
                                     resetHovered
                                         ? JingTheme.inkPrimary(scheme)
-                                        : JingTheme.inkTertiary(scheme)
+                                        : JingTheme.inkSecondary(scheme)
                                 )
                                 .padding(.horizontal, 6)
                                 .frame(height: 20)
@@ -587,6 +636,7 @@ private struct JingOpacitySlider: View {
                 .font(JingType.secondary)
                 .foregroundStyle(JingTheme.inkSecondary(scheme))
                 .help("更通透")
+                .accessibilityHidden(true)
 
             Slider(value: $value, in: 0...1)
                 .controlSize(.small)
@@ -598,6 +648,7 @@ private struct JingOpacitySlider: View {
                 .font(JingType.secondary)
                 .foregroundStyle(JingTheme.inkSecondary(scheme))
                 .help("更厚实")
+                .accessibilityHidden(true)
         }
         .disabled(disabled)
         .opacity(disabled ? 0.45 : 1.0)
@@ -632,7 +683,7 @@ private struct SettingsWhitelistRow: View {
                 if entry.isGlob {
                     Text("通配")
                         .font(JingType.micro)
-                        .foregroundStyle(JingTheme.inkTertiary(scheme))
+                        .foregroundStyle(JingTheme.inkSecondary(scheme))
                         .fixedSize()
                 }
             }
@@ -646,7 +697,7 @@ private struct SettingsWhitelistRow: View {
                 } label: {
                     Image(systemName: "folder")
                         .font(JingType.secondary)
-                        .foregroundStyle(folderHovered ? JingTheme.inkPrimary(scheme) : JingTheme.inkTertiary(scheme))
+                        .foregroundStyle(folderHovered ? JingTheme.inkPrimary(scheme) : JingTheme.inkSecondary(scheme))
                         .frame(width: 24, height: 24)
                         .contentShape(Rectangle())
                 }
@@ -656,7 +707,7 @@ private struct SettingsWhitelistRow: View {
                 .accessibilityLabel("在访达中显示 \(displayPath)")
             }
 
-            JingDestructiveHoverButton("移除", scale: .small, prominent: false) {
+            JingDestructiveHoverButton(String(localized: "移除"), scale: .small, prominent: false) {
                 onRemove()
             }
             .fixedSize()
@@ -689,8 +740,10 @@ private struct SettingsPermissionRow: View {
                 Image(systemName: kind.symbolName)
                     .font(JingType.body)
                     .foregroundStyle(granted ? JingTheme.inkPrimary(scheme).opacity(0.78) : JingTheme.inkSecondary(scheme))
+                    .accessibilityHidden(true)
             }
             .frame(width: 32, height: 32)
+            .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(kind.title)
@@ -700,7 +753,7 @@ private struct SettingsPermissionRow: View {
                 Text(kind.rationale)
                     .font(JingType.caption)
                     .foregroundStyle(JingTheme.inkSecondary(scheme))
-                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -714,7 +767,7 @@ private struct SettingsPermissionRow: View {
                             .foregroundStyle(
                                 openHovered
                                     ? JingTheme.inkPrimary(scheme)
-                                    : JingTheme.inkTertiary(scheme)
+                                    : JingTheme.inkSecondary(scheme)
                             )
                             .frame(width: 24, height: 24)
                             .background(
@@ -731,9 +784,10 @@ private struct SettingsPermissionRow: View {
                     .accessibilityLabel("在系统设置中查看\(kind.title)")
                 }
             } else {
-                JingCapsuleButton("授权", scale: .small) {
+                JingCapsuleButton(String(localized: "授权"), scale: .small) {
                     onRequestPermission()
                 }
+                .accessibilityLabel("授权\(kind.title)")
             }
         }
         .padding(.horizontal, 16)
@@ -756,6 +810,8 @@ private struct SettingsPermissionRow: View {
         .overlay(
             Capsule().strokeBorder(JingTheme.settingsHairline(scheme), lineWidth: 1)
         )
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("已授权")
     }
 }
 
@@ -763,12 +819,38 @@ private struct SettingsPermissionRow: View {
 
 @MainActor
 struct WhisperBackButton: View {
+    enum Destination: Equatable, Sendable {
+        case workspace
+        case settings
+
+        var title: String {
+            switch self {
+            case .workspace: String(localized: "返回")
+            case .settings: String(localized: "设置")
+            }
+        }
+
+        var helpText: String {
+            switch self {
+            case .workspace: String(localized: "返回 (Esc)")
+            case .settings: String(localized: "返回设置 (Esc)")
+            }
+        }
+
+        var accessibilityLabel: String {
+            switch self {
+            case .workspace: String(localized: "返回主界面")
+            case .settings: String(localized: "返回设置")
+            }
+        }
+    }
+
     static let height: CGFloat = 30
-    let title: String
+    let destination: Destination
     let action: () -> Void
 
-    init(title: String = "返回", action: @escaping () -> Void) {
-        self.title = title
+    init(destination: Destination = .workspace, action: @escaping () -> Void) {
+        self.destination = destination
         self.action = action
     }
 
@@ -781,10 +863,11 @@ struct WhisperBackButton: View {
             HStack(spacing: 5) {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 12, weight: .medium))
+                    .accessibilityHidden(true)
 
-                Text(title)
+                Text(destination.title)
                     .font(JingType.body)
-                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
             .foregroundStyle(hovered ? JingTheme.inkPrimary(scheme) : JingTheme.inkSecondary(scheme))
             .padding(.horizontal, 10)
@@ -800,7 +883,7 @@ struct WhisperBackButton: View {
         .onHover { hovered = $0 }
         .onDisappear { hovered = false }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovered)
-        .help(title == "返回" ? "返回 (Esc)" : "返回\(title) (Esc)")
-        .accessibilityLabel(title == "返回" ? "返回主界面" : "返回\(title)")
+        .help(destination.helpText)
+        .accessibilityLabel(destination.accessibilityLabel)
     }
 }

@@ -23,9 +23,16 @@ public struct UninstallRemnantScanner: Sendable {
         let blocked = target.blockReason
         let remnants = blocked == nil ? FastDiskKit.withNoDatalessMaterialization { target.discover() } : []
         let stamps = [target.stamp] + remnants.compactMap { FileStamp($0) }
-        let sizes = blocked == nil ? await FastDiskKit.batchPhysicalSizeKB(
-            paths: target.sizingPaths(stamps), perPathTimeoutSeconds: 2.5
+        var cachedKB: Int64?
+        if blocked == nil, !target.steam,
+           let stamp = AppListStamp(path: app.path, bundleID: target.id, isPlayCoverRootPlist: target.play) {
+            cachedKB = await AppListCacheStore.shared.sizeKB(for: stamp)
+        }
+        var sizes = blocked == nil ? await FastDiskKit.batchPhysicalSizeKB(
+            paths: target.sizingPaths(stamps).filter { cachedKB == nil || $0 != app.path },
+            perPathTimeoutSeconds: 2.5
         ) : [:]
+        if let cachedKB { sizes[app.path] = cachedKB }
         try Task.checkCancellation()
         guard FileStamp(app.path) == target.stamp, FileStamp(target.infoPath) == target.infoStamp else {
             throw PlanError.failed(65)
@@ -88,6 +95,48 @@ private func ideaSelector(_ info: [String: Any]) -> String? {
     return value
 }
 
+// The UI creates a new scanner per click. Keep one short-lived snapshot per
+// index, checking the directories and receipts used to build it before reuse.
+private struct IndexInputs {
+    struct Stamp: Equatable {
+        let device: dev_t
+        let inode: ino_t
+        let seconds, nanos: Int
+        init?(_ path: String) {
+            guard let info = attributes(path) else { return nil }
+            device = info.st_dev
+            inode = info.st_ino
+            seconds = info.st_mtimespec.tv_sec
+            nanos = info.st_mtimespec.tv_nsec
+        }
+    }
+
+    var stamps = [(String, Stamp?)]()
+    mutating func children(_ path: String) -> [DarwinDirEntry] {
+        stamps.append((path, Stamp(path)))
+        return childrenOf(path)
+    }
+    var current: Bool { stamps.allSatisfy { Stamp($0.0) == $0.1 } }
+}
+
+private final class DetailIndex<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var snapshot: (key: String, expiry: TimeInterval, inputs: IndexInputs, value: Value)?
+
+    func read(_ key: String, build: (inout IndexInputs) -> Value) -> Value {
+        if let cached = lock.withLock({ snapshot }), cached.key == key,
+           cached.expiry > ProcessInfo.processInfo.systemUptime, cached.inputs.current {
+            return cached.value
+        }
+        var inputs = IndexInputs()
+        let value = build(&inputs)
+        if !Task.isCancelled {
+            lock.withLock { snapshot = (key, ProcessInfo.processInfo.systemUptime + 15, inputs, value) }
+        }
+        return value
+    }
+}
+
 private final class Discovery {
     let home, system, path, name, id, infoPath, executable: String
     let stamp, infoStamp: FileStamp
@@ -101,6 +150,7 @@ private final class Discovery {
     var compact: String { variants(name)[1] }
     var candidates = Set<String>()
     var darwinCache: String?
+    lazy var embedded = embeddedIDs()
     static let dns = #"^[A-Za-z0-9][-A-Za-z0-9]*(\.[A-Za-z0-9][-A-Za-z0-9]*)+\z"#
     var dns: Bool { matchesPattern(id, Self.dns) }
 
@@ -591,7 +641,7 @@ private extension Discovery {
             add(support + "/com.apple.sharedfilelist/com.apple.LSSharedFileList.ApplicationRecentDocuments/" + id + suffix)
         }
         let byHost = childrenOf(library + "/Preferences/ByHost").filter { $0.isRegularFile && $0.name.hasSuffix(".plist") }
-        for key in embeddedIDs().union([id]) {
+        for key in embedded.union([id]) {
             for root in ["Application Scripts", "Application Support/FileProvider", "Caches", "Containers", "HTTPStorages", "WebKit"] {
                 add(library + "/" + root + "/" + key)
             }
@@ -602,26 +652,37 @@ private extension Discovery {
             }
         }
         if path.hasSuffix(".app") {
-            for first in childrenOf(support) where first.isDirectory && !first.name.hasPrefix(".") {
-                manifests(first.path)
-                for second in childrenOf(first.path) where second.isDirectory && !second.name.hasPrefix(".") {
-                    manifests(second.path)
+            let files = Self.manifestIndex.read(support) { inputs in
+                var files = [String]()
+                func collect(_ parent: String) {
+                    let root = parent + "/NativeMessagingHosts"
+                    guard hasType(root, S_IFDIR) else { return }
+                    for file in inputs.children(root) where file.isRegularFile && file.name.hasSuffix(".json") {
+                        files.append(file.path)
+                    }
                 }
+                for first in inputs.children(support) where first.isDirectory && !first.name.hasPrefix(".") {
+                    if Task.isCancelled { break }
+                    collect(first.path)
+                    for second in inputs.children(first.path) where second.isDirectory && !second.name.hasPrefix(".") {
+                        inputs.stamps.append((second.path, IndexInputs.Stamp(second.path)))
+                        collect(second.path)
+                    }
+                }
+                return files
+            }
+            for file in files {
+                guard let info = attributes(file), info.st_size <= 65536 else { continue }
+                if owns(dictionary(file, json: true)["path"] as? String) { add(file) }
             }
         }
     }
 
+    static let manifestIndex = DetailIndex<[String]>()
+
     func owns(_ file: String?) -> Bool {
         guard let file, validPath(file), file.hasPrefix(path + "/"), hasType(file, S_IFREG) else { return false }
         return canonical(file).hasPrefix(canonical(path) + "/")
-    }
-
-    func manifests(_ parent: String) {
-        let root = parent + "/NativeMessagingHosts"
-        guard hasType(root, S_IFDIR) else { return }
-        for file in childrenOf(root) where file.isRegularFile && file.name.hasSuffix(".json") && file.logicalSize <= 65536 {
-            if owns(dictionary(file.path, json: true)["path"] as? String) { add(file.path) }
-        }
     }
 
     func embeddedIDs() -> Set<String> {
@@ -809,16 +870,22 @@ private extension Discovery {
         }
     }
 
-    static func singleCask(_ app: JingAppInfo, system: String) -> Bool {
-        let target = basenameOf(app.path).lowercased()
-        var tokens = Set<String>(), apps = Set<String>()
-        let verified = app.source == "Homebrew" && matchesPattern(app.uninstallName, #"^[a-z0-9][a-z0-9@._+-]*\z"#)
+    private struct Cask: Sendable {
+        let token: String
+        let names, extra: Set<String>
+        let staged: [DarwinDirEntry]
+    }
+    private static let caskIndex = DetailIndex<[Cask]>()
+
+    private static func casks(_ system: String, inputs: inout IndexInputs) -> [Cask] {
+        var result = [Cask]()
         for room in ["/opt/homebrew/Caskroom", "/usr/local/Caskroom"] {
-            for token in childrenOf(system + room) where token.isDirectory {
-                if verified && token.name != app.uninstallName { continue }
+            for token in inputs.children(system + room) where token.isDirectory {
+                if Task.isCancelled { return result }
                 guard matchesPattern(token.name, #"^[a-z0-9][a-z0-9@._+-]*\z"#) else { continue }
                 var names = Set<String>()
                 func artifacts(_ file: String) {
+                    inputs.stamps.append((file, IndexInputs.Stamp(file)))
                     let record = dictionary(file, json: true)
                     for key in ["uninstall_artifacts", "artifacts"] {
                         for row in record[key] as? [[String: Any]] ?? [] {
@@ -830,28 +897,45 @@ private extension Discovery {
                 }
                 let metadata = token.path + "/.metadata"
                 artifacts(metadata + "/INSTALL_RECEIPT.json")
-                var ownsTarget = false
-                for version in childrenOf(token.path) where !version.name.hasPrefix(".") {
+                var stagedApps = [DarwinDirEntry]()
+                for version in inputs.children(token.path) where !version.name.hasPrefix(".") {
                     let staged = version.name.lowercased().hasSuffix(".app") ? [version] :
-                        (version.isDirectory ? childrenOf(version.path) : [])
+                        (version.isDirectory ? inputs.children(version.path) : [])
                     for file in staged where file.name.lowercased().hasSuffix(".app") && (file.isDirectory || file.isSymlink) {
                         names.insert(file.name.lowercased())
-                        if file.name.lowercased() == target && (canonical(file.path) == canonical(app.path) ||
-                            (file.isDirectory && parentPath(app.path) == system + "/Applications")) { ownsTarget = true }
+                        stagedApps.append(file)
                     }
                 }
-                if names.isEmpty || ownsTarget || verified {
-                    for version in childrenOf(metadata) where version.isDirectory {
-                        for date in childrenOf(version.path) where date.isDirectory {
-                            artifacts(date.path + "/Casks/" + token.name + ".json")
-                            artifacts(date.path + "/" + token.name + ".json")
-                        }
+                let initial = names
+                names.removeAll()
+                for version in inputs.children(metadata) where version.isDirectory {
+                    for date in inputs.children(version.path) where date.isDirectory {
+                        artifacts(date.path + "/Casks/" + token.name + ".json")
+                        artifacts(date.path + "/" + token.name + ".json")
                     }
                 }
-                if verified || ownsTarget || (names.contains(target) && parentPath(app.path) == system + "/Applications") {
-                    tokens.insert(token.name)
-                    apps.formUnion(names)
-                }
+                result.append(Cask(token: token.name, names: initial, extra: names, staged: stagedApps))
+            }
+        }
+        return result
+    }
+
+    static func singleCask(_ app: JingAppInfo, system: String) -> Bool {
+        let target = basenameOf(app.path).lowercased()
+        var tokens = Set<String>(), apps = Set<String>()
+        let verified = app.source == "Homebrew" && matchesPattern(app.uninstallName, #"^[a-z0-9][a-z0-9@._+-]*\z"#)
+        let records = caskIndex.read(system) { casks(system, inputs: &$0) }
+        let standard = parentPath(app.path) == system + "/Applications"
+        for record in records where !verified || record.token == app.uninstallName {
+            let ownsTarget = record.staged.contains { file in
+                file.name.lowercased() == target &&
+                    (canonical(file.path) == canonical(app.path) || (file.isDirectory && standard))
+            }
+            var names = record.names
+            if names.isEmpty || ownsTarget || verified { names.formUnion(record.extra) }
+            if verified || ownsTarget || (names.contains(target) && standard) {
+                tokens.insert(record.token)
+                apps.formUnion(names)
             }
         }
         return tokens.count == 1 && apps == [target]
@@ -883,7 +967,9 @@ private extension Discovery {
     func classify(_ item: String) -> (String, String, String) {
         let relative = String(item.dropFirst(home.count + 1))
         let section: String
-        if !item.hasPrefix(home + "/") { section = "helper" }
+        if !item.hasPrefix(home + "/") {
+            section = isDarwinDataRoot(parentPath(item)) ? "other" : "helper"
+        }
         else if relative.hasPrefix("Library/Caches/") { section = "cache" }
         else if relative.hasPrefix("Library/Logs/") { section = "log" }
         else if relative.hasPrefix("Library/Preferences/") { section = "settings" }
@@ -897,7 +983,35 @@ private extension Discovery {
         }
         let alias = parentPath(item) == home + "/Applications" && item.lowercased().hasSuffix(".app") && hasType(item, S_IFREG)
         if alias || section == "log" || (section == "cache" && !durable) { return (section, "recommended", "disposable") }
-        return (section, holdback(relative.lowercased()) ? "review" : "recommended", "personalData")
+        let own = ownIdentifierData(item) && !holdback(relative.lowercased())
+        return (section, own ? "recommended" : "review", "personalData")
+    }
+
+    private func isDarwinDataRoot(_ parent: String) -> Bool {
+        matchesPattern(parent, #"^(/private)?/var/folders/[^/]+/[^/]+/[CT]\z"#)
+    }
+
+    // Vendor/Mole/lib/uninstall/review.sh:_uninstall_own_identifier_data
+    func ownIdentifierData(_ item: String) -> Bool {
+        guard matchesPattern(id, #"^[A-Za-z0-9-]+(\.[A-Za-z0-9_-]+)+\z"#) else { return false }
+        var key = basenameOf(item)
+        switch parentPath(item) {
+        case library + "/Preferences":
+            guard key.hasSuffix(".plist") else { return false }
+            key.removeLast(".plist".count)
+        case library + "/Saved Application State":
+            guard key.hasSuffix(".savedState") else { return false }
+            key.removeLast(".savedState".count)
+        case library + "/HTTPStorages", library + "/Cookies":
+            if key.hasSuffix(".binarycookies") { key.removeLast(".binarycookies".count) }
+        case support, library + "/WebKit", library + "/Containers", library + "/Application Scripts":
+            break
+        default:
+            guard isDarwinDataRoot(parentPath(item)) else { return false }
+        }
+        guard key.utf8.allSatisfy({ $0 < 128 }) else { return false }
+        let lower = key.lowercased(), own = id.lowercased()
+        return lower == own || (lower.hasPrefix(own + ".") && embedded.contains { $0.lowercased() == lower })
     }
 
     // Vendor/Mole/lib/uninstall/review.sh: even --with-data leaves these unchecked.

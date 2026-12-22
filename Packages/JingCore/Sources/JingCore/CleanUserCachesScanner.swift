@@ -54,7 +54,7 @@ private final class UserCachePass {
     }
 
     private func entries(_ path: String, hidden: Bool = false) -> [DarwinDirEntry] {
-        let items = context.listingCache.entries(in: path)
+        let items = context.entries(path)
         return hidden ? items : items.filter { !$0.name.hasPrefix(".") }
     }
 
@@ -167,7 +167,10 @@ private final class UserCachePass {
 
     // find -maxdepth 2 -type s. d_type avoids a stat for every cached file.
     private func containsSocket(_ path: String, depth: Int = 2) -> Bool {
-        guard let dir = opendir(path) else { return true }
+        guard let dir = opendir(path) else {
+            context.unreadable(path, error: errno)
+            return true
+        }
         defer { closedir(dir) }
         while true {
             errno = 0
@@ -253,8 +256,39 @@ private final class UserCachePass {
               !lines.contains("DS_STORE") else { return }
         let excluded = ["/Library/Application Support/MobileSync", "/Library/Developer", "/.Trash",
                         "/node_modules", "/.git", "/Library/Caches"]
-        walk(context.home, depth: 5, prune: { path in excluded.contains { path.hasSuffix($0) } }) {
-            if $0.isRegularFile && $0.name == ".DS_Store" { self.add($0.path) }
+        let timeout = Double(ProcessInfo.processInfo.environment["MOLE_TIMEOUT_HINT_SCAN_SEC"] ?? "") ?? 15
+        let deadline = CleanDisk.now + timeout
+        var found = [DarwinDirEntry]()
+        func collect(_ root: String, depth: Int) -> Bool {
+            var failed = false
+            let items = context.listingCache.entries(in: root) { error in
+                failed = true
+                context.unreadable(root, error: error)
+            }
+            guard !failed else { return false }
+            for item in items where !item.isSymlink {
+                guard !Task.isCancelled, CleanDisk.now < deadline else { return false }
+                if item.isDirectory, depth > 1, !excluded.contains(where: { item.path.hasSuffix($0) }) {
+                    if !collect(item.path, depth: depth - 1) { return false }
+                } else if item.isRegularFile && item.name == ".DS_Store" {
+                    found.append(item)
+                }
+            }
+            return true
+        }
+        // apps.sh consumes the find output only after a successful full walk.
+        guard collect(context.home, depth: 5), CleanDisk.now < deadline else {
+            if CleanDisk.now >= deadline { context.issues.insert(.unreadable) }
+            return
+        }
+        var count = 0
+        for file in found {
+            if let row = context.makeCandidateRecord(path: file.path, section: section,
+                                                     sizeKB: (file.logicalSize + 1023) / 1024) {
+                records.append(row)
+                count += 1
+                if count == 500 { break }
+            }
         }
     }
 
@@ -263,8 +297,22 @@ private final class UserCachePass {
         let env = ProcessInfo.processInfo.environment
         let days = UInt32(env["MOLE_MAIL_AGE_DAYS"] ?? "") ?? 30
         let minimum = UInt64(env["MOLE_MAIL_DOWNLOADS_MIN_KB"] ?? "") ?? 5120
-        let root = library + "/Mail Downloads"
-        guard directory(root), let size = FastDiskKit.physicalSizeKB(at: root), size >= 0, UInt64(size) >= minimum else { return }
+        for root in [library + "/Mail Downloads", library + "/Containers/com.apple.mail/Data/Library/Mail Downloads"]
+            where directory(root) {
+            var ancestor = root
+            while ancestor != context.home, directory(ancestor) {
+                ancestor = (ancestor as NSString).deletingLastPathComponent
+            }
+            guard ancestor == context.home else { continue }
+            guard let size = FastDiskKit.physicalSizeKB(at: root) else {
+                context.unreadable(root, error: errno)
+                continue
+            }
+            if size >= 0, UInt64(size) >= minimum { mailDownloads(in: root, days: days) }
+        }
+    }
+
+    private func mailDownloads(in root: String, days: UInt32) {
         for folder in entries(root) where folder.isDirectory {
             var d = stat()
             guard lstat(folder.path, &d) == 0, d.st_mode & S_IFMT == S_IFDIR else { continue }

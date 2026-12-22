@@ -7,17 +7,19 @@ struct Workspace: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.openWindow) private var openWindow
 
-    @State private var model = JingModel()
+    let model: JingModel
+    let appDelegate: JingAppDelegate
     private var preferences: JingPreferences { JingPreferences.shared }
     private var permissions: PermissionCompanionController { PermissionCompanionController.shared }
     @State private var showingSettings = false
     @State private var showingHushwoodInSettings = false
-    @State private var didCheckRelaunchRestore = false
+    @State private var lastActiveRefresh: ContinuousClock.Instant?
 
     @State private var cleanSearch = ""
     @State private var cleanFilter: CleanRowFilter = .all
-    @State private var expandedCleanGroups: Set<String> = []
+    @State private var expandedCleanGroups: Set<JingGroup> = []
 
     @State private var uninstallShowingDetail = false
     @State private var selectedUninstallAppPath: String?
@@ -25,7 +27,20 @@ struct Workspace: View {
     @State private var uninstallSort: UninstallSortField = .size
     @State private var uninstallModeByApp: [String: UninstallMode] = [:]
 
-    @State private var confirmIntent: JingConfirmIntent?
+    private struct ConfirmSnapshot {
+        let intent: JingConfirmIntent
+        let page: JingPage
+        let activeAppPath: String?
+        let selectedPaths: Set<String>
+        let retryPaths: Set<String>
+        let retryableResults: [JingResult]
+        let summary: JingSelectionSummary
+        let keptPersonalCount: Int
+        let selectedPersonalCount: Int
+        let requiresAdminAuth: Bool
+    }
+
+    @State private var confirmSnapshot: ConfirmSnapshot?
 
     private var cleanOverview: CleanScanOverview {
         model.cleanIndex.overview
@@ -72,15 +87,34 @@ struct Workspace: View {
 
     private var activeUninstallUnselectedPersonalCount: Int {
         guard model.page == .uninstall,
-              let path = selectedUninstallAppPath,
+              let path = model.activeUninstallAppPath,
               let rows = model.details[path] else { return 0 }
         return rows.filter { row in
             !row.blocked
                 && row.path != path
-                && row.group != "app"
+                && row.group != .app
                 && JingFormat.isPersonalDataRow(row)
                 && !model.selected.contains(row.path)
         }.count
+    }
+
+    private var activeUninstallSelectedPersonalCount: Int {
+        guard model.page == .uninstall,
+              let path = model.activeUninstallAppPath,
+              let rows = model.details[path] else { return 0 }
+        return rows.filter { row in
+            !row.blocked
+                && row.path != path
+                && row.group != .app
+                && JingFormat.isPersonalDataRow(row)
+                && model.selected.contains(row.path)
+        }.count
+    }
+
+    private var receiptHasActionableIssue: Bool {
+        model.results.contains {
+            ReceiptCategory.from($0) == .failed || $0.retryable
+        }
     }
 
     private var grantedPermissionCount: Int {
@@ -94,7 +128,7 @@ struct Workspace: View {
     }
 
     var body: some View {
-        let showingConfirm = confirmIntent != nil
+        let showingConfirm = confirmSnapshot != nil
         // Initial in-flight execution takes over the whole canvas with the page's zen animation;
         // completed receipts and in-receipt retries stay in the frosted modal over a deeply blurred backdrop.
         let showingFullCanvasExecution = model.writing && model.results.isEmpty && !showingConfirm
@@ -113,6 +147,7 @@ struct Workspace: View {
                         permissions: permissions,
                         protectedEntries: model.userProtectedEntries,
                         showingHushwood: $showingHushwoodInSettings,
+                        canInstallUpdate: { !model.busy && !model.writing },
                         onRemoveProtectedEntry: { model.removeUserProtectedEntry($0) }
                     ) {
                         setSettingsPresented(false)
@@ -144,6 +179,7 @@ struct Workspace: View {
                     navigationDisabled: model.busy,
                     settingsActive: showingSettings,
                     settingsAlert: !allPermissionsGranted,
+                    updateAvailable: JingUpdater.shared.hasAvailableUpdate,
                     onSelectPage: { switchPage(to: $0) },
                     onToggleSettings: {
                         setSettingsPresented(!showingSettings)
@@ -162,9 +198,9 @@ struct Workspace: View {
                         .transition(reduceMotion ? .identity : .opacity)
                 }
             }
-            .blur(radius: showingOverlay ? 20 : 0)
+            .blur(radius: showingModalOverlay ? 20 : 0)
             .opacity(showingFullCanvasExecution ? 0 : (showingModalOverlay ? (scheme == .dark ? 0.45 : 0.42) : 1))
-            .scaleEffect(showingOverlay && !reduceMotion ? 0.992 : 1)
+            .scaleEffect(showingModalOverlay && !reduceMotion ? 0.992 : 1)
             .allowsHitTesting(!showingOverlay)
             .disabled(showingOverlay)
             .accessibilityHidden(showingOverlay)
@@ -180,35 +216,36 @@ struct Workspace: View {
                         .frame(height: 40)
                         .frame(maxWidth: .infinity)
                 }
+                .overlay(alignment: .top) {
+                    if let banner = model.message {
+                        topMessageBanner(banner: banner)
+                            .frame(maxWidth: 560)
+                            .padding(.horizontal, 24)
+                            .padding(.top, 46)
+                            .transition(reduceMotion ? .identity : .opacity)
+                    }
+                }
                 .transition(reduceMotion ? .identity : .opacity)
                 .zIndex(30)
             }
 
-            if let intent = confirmIntent {
+            if let snapshot = confirmSnapshot {
                 inWindowBackdrop {
                     if !model.busy {
-                        confirmIntent = nil
+                        dismissConfirm()
                     }
                 } content: {
                     ConfirmActionSheet(
-                        intent: intent,
-                        page: model.page,
-                        summary: currentSelectionSummary,
-                        keptPersonalCount: intent == .apply ? activeUninstallUnselectedPersonalCount : 0,
-                        requiresAdminAuth: intent == .retry ? model.retryRequiresPrivilege : model.selectionRequiresPrivilege,
-                        retryableResults: model.results.filter(\.retryable),
+                        intent: snapshot.intent,
+                        page: snapshot.page,
+                        summary: snapshot.summary,
+                        keptPersonalCount: snapshot.keptPersonalCount,
+                        selectedPersonalCount: snapshot.selectedPersonalCount,
+                        requiresAdminAuth: snapshot.requiresAdminAuth,
+                        retryableResults: snapshot.retryableResults,
                         busy: model.busy,
-                        onCancel: { confirmIntent = nil },
-                        onConfirm: {
-                            let chosen = intent
-                            confirmIntent = nil
-                            switch chosen {
-                            case .apply:
-                                model.apply()
-                            case .retry:
-                                model.retry()
-                            }
-                        }
+                        onCancel: { dismissConfirm() },
+                        onConfirm: { confirm(snapshot) }
                     )
                 }
                 .transition(reduceMotion ? .identity : .opacity)
@@ -217,10 +254,7 @@ struct Workspace: View {
 
             if showingReceiptModal {
                 inWindowBackdrop {
-                    let hasActionableIssue = model.results.contains {
-                        ReceiptCategory.from($0) == .failed || $0.retryable
-                    }
-                    if !model.busy && !hasActionableIssue {
+                    if !model.busy && !receiptHasActionableIssue {
                         model.results = []
                     }
                 } content: {
@@ -234,7 +268,7 @@ struct Workspace: View {
                         fullDiskAccessGranted: permissions.fullDiskAccessGranted,
                         onRequestRetry: {
                             if model.results.contains(where: \.retryable) {
-                                confirmIntent = .retry
+                                presentConfirm(.retry)
                             }
                         },
                         onRescan: {
@@ -273,8 +307,12 @@ struct Workspace: View {
             keyboardCommandBridge
         }
         .onAppear {
-            if !didCheckRelaunchRestore {
-                didCheckRelaunchRestore = true
+            appDelegate.model = model
+            appDelegate.openMainWindow = { @MainActor in
+                openWindow(id: "jing")
+            }
+            if !model.didHandleLaunchRestore {
+                model.didHandleLaunchRestore = true
                 if let snapshot = JingRelaunchState.launchSnapshot {
                     var tx = Transaction()
                     tx.disablesAnimations = true
@@ -292,15 +330,29 @@ struct Workspace: View {
                     }
                 }
                 JingRelaunchState.recordWorkspace(showingSettings: showingSettings, page: model.page)
+                lastActiveRefresh = .now
+            } else {
+                permissions.refreshStatuses()
+                lastActiveRefresh = .now
             }
-            permissions.refreshStatuses()
+            if model.page == .uninstall {
+                model.loadApps()
+            }
             model.syncAutomaticTrashMonitoring(fullDiskAccessGranted: permissions.fullDiskAccessGranted)
             syncAutomaticUpdates()
             syncCommandState()
         }
+        .onDisappear {
+            if confirmSnapshot != nil {
+                dismissConfirm()
+            }
+        }
         .onChange(of: model.busy) { syncCommandState() }
         .onChange(of: isDetailStage) { syncCommandState() }
-        .onChange(of: confirmIntent) { syncCommandState() }
+        .onChange(of: confirmSnapshot != nil) { _, presented in
+            model.confirmationPresented = presented
+            syncCommandState()
+        }
         .onChange(of: model.results.isEmpty) { syncCommandState() }
         .onReceive(NotificationCenter.default.publisher(for: .jingSwitchToClean)) { _ in
             switchPage(to: .clean)
@@ -320,18 +372,28 @@ struct Workspace: View {
             syncCommandState()
             JingRelaunchState.recordWorkspace(showingSettings: showingSettings, page: model.page)
         }
-        .onChange(of: model.page) { _, _ in
+        .onChange(of: model.page) { _, newPage in
+            if newPage == .uninstall {
+                model.loadApps()
+            }
             syncCommandState()
             JingRelaunchState.recordWorkspace(showingSettings: showingSettings, page: model.page)
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            lastActiveRefresh = nil
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if let last = lastActiveRefresh, last.duration(to: .now) < .seconds(1) {
+                return
+            }
+            lastActiveRefresh = .now
             permissions.refreshStatuses()
             model.refreshProtectedEntries()
             model.refreshRunningState()
             model.syncAutomaticTrashMonitoring(fullDiskAccessGranted: permissions.fullDiskAccessGranted)
         }
         .onReceive(NotificationCenter.default.publisher(for: .jingOpenSettings)) { _ in
-            if confirmIntent == nil && model.results.isEmpty {
+            if confirmSnapshot == nil && model.results.isEmpty {
                 setSettingsPresented(true)
             }
         }
@@ -345,7 +407,7 @@ struct Workspace: View {
         }
         .onChange(of: model.systemCleanScanned) { _, scanned in
             if scanned {
-                expandedCleanGroups.insert("系统数据")
+                expandedCleanGroups.insert(.system)
             }
         }
     }
@@ -362,7 +424,7 @@ struct Workspace: View {
                 searchText: $cleanSearch,
                 filter: $cleanFilter,
                 expandedGroups: $expandedCleanGroups,
-                onRequestApply: { confirmIntent = .apply }
+                onRequestApply: { presentConfirm(.apply) }
             )
         case .uninstall:
             UninstallWorkspaceView(
@@ -372,7 +434,7 @@ struct Workspace: View {
                 searchText: $uninstallSearch,
                 sortField: $uninstallSort,
                 modeByApp: $uninstallModeByApp,
-                onRequestApply: { confirmIntent = .apply }
+                onRequestApply: { presentConfirm(.apply) }
             )
         }
     }
@@ -393,18 +455,18 @@ struct Workspace: View {
 
             switch banner.recovery {
             case .permissions:
-                JingCapsuleButton("权限设置", scale: .small) {
+                JingCapsuleButton(String(localized: "权限设置"), scale: .small) {
                     model.openPermissions(.fullDiskAccess)
                 }
             case .rescan:
-                JingCapsuleButton("重新扫描", scale: .small, disabled: model.busy) {
+                JingCapsuleButton(String(localized: "重新扫描"), scale: .small, disabled: model.busy) {
                     model.retryFailedScan()
                 }
             case .none:
                 EmptyView()
             }
 
-            JingCircleIconButton(systemImage: "xmark", label: "关闭提示", size: 22) {
+            JingCircleIconButton(systemImage: "xmark", label: String(localized: "关闭提示"), size: 22) {
                 model.message = nil
             }
         }
@@ -446,9 +508,83 @@ struct Workspace: View {
 
     // MARK: - Actions & Keyboard Bridge
 
+    private func presentConfirm(_ intent: JingConfirmIntent) {
+        guard !model.busy else { return }
+        let retryable = model.results.filter(\.retryable)
+        let snapshot = ConfirmSnapshot(
+            intent: intent,
+            page: model.page,
+            activeAppPath: model.activeUninstallAppPath,
+            selectedPaths: model.selected,
+            retryPaths: Set(retryable.map(\.path)),
+            retryableResults: retryable,
+            summary: currentSelectionSummary,
+            keptPersonalCount: intent == .apply ? activeUninstallUnselectedPersonalCount : 0,
+            selectedPersonalCount: intent == .apply ? activeUninstallSelectedPersonalCount : 0,
+            requiresAdminAuth: intent == .retry ? model.retryRequiresPrivilege : model.selectionRequiresPrivilege
+        )
+        model.confirmationPresented = true
+        confirmSnapshot = snapshot
+    }
+
+    private func dismissConfirm() {
+        confirmSnapshot = nil
+        model.confirmationPresented = false
+    }
+
+    private func confirm(_ snapshot: ConfirmSnapshot) {
+        let stillMatches = matchesLiveState(snapshot)
+        dismissConfirm()
+        guard stillMatches else {
+            model.message = JingBannerMessage(String(localized: "所选项目已发生变化，请重新复核后再确认。"), recovery: .none)
+            return
+        }
+        switch snapshot.intent {
+        case .apply:
+            model.apply()
+        case .retry:
+            model.retry()
+        }
+    }
+
+    private func matchesLiveState(_ snapshot: ConfirmSnapshot) -> Bool {
+        guard snapshot.page == model.page,
+              snapshot.activeAppPath == model.activeUninstallAppPath,
+              snapshot.selectedPaths == model.selected else {
+            return false
+        }
+        let liveRetryable = model.results.filter(\.retryable)
+        guard snapshot.retryPaths == Set(liveRetryable.map(\.path)),
+              snapshot.retryableResults == liveRetryable else {
+            return false
+        }
+        guard summariesMatch(snapshot.summary, currentSelectionSummary) else {
+            return false
+        }
+        switch snapshot.intent {
+        case .apply:
+            return snapshot.keptPersonalCount == activeUninstallUnselectedPersonalCount
+                && snapshot.selectedPersonalCount == activeUninstallSelectedPersonalCount
+                && snapshot.requiresAdminAuth == model.selectionRequiresPrivilege
+        case .retry:
+            return snapshot.requiresAdminAuth == model.retryRequiresPrivilege
+        }
+    }
+
+    private func summariesMatch(_ lhs: JingSelectionSummary, _ rhs: JingSelectionSummary) -> Bool {
+        lhs.count == rhs.count
+            && lhs.knownBytes == rhs.knownBytes
+            && lhs.unknownCount == rhs.unknownCount
+            && lhs.samplePaths == rhs.samplePaths
+            && lhs.affectedApps == rhs.affectedApps
+            && lhs.appBundleCount == rhs.appBundleCount
+            && lhs.dataRowCount == rhs.dataRowCount
+            && lhs.homebrewBundleCount == rhs.homebrewBundleCount
+    }
+
     private func syncCommandState() {
         let state = JingCommandState.shared
-        let unobstructed = confirmIntent == nil && model.results.isEmpty
+        let unobstructed = confirmSnapshot == nil && model.results.isEmpty
         state.canSwitchPages = !model.busy && unobstructed
         state.canSearch = !showingSettings && unobstructed && isDetailStage
         state.canRescan = state.canSearch && (model.page == .uninstall ? !model.writing : !model.busy)
@@ -456,10 +592,7 @@ struct Workspace: View {
     }
 
     private func syncAutomaticUpdates() {
-        let model = model
-        JingUpdater.shared.setAutomaticUpdates(enabled: preferences.autoUpdateEnabled) {
-            !model.busy && model.results.isEmpty && !NSApp.isActive
-        }
+        JingUpdater.shared.setAutomaticChecks(enabled: preferences.autoUpdateEnabled)
     }
 
     private func setSettingsPresented(_ open: Bool) {
@@ -478,10 +611,13 @@ struct Workspace: View {
     }
 
     private func switchPage(to target: JingPage) {
-        guard !model.busy, confirmIntent == nil, model.results.isEmpty else { return }
+        guard !model.busy, confirmSnapshot == nil, model.results.isEmpty else { return }
         showingHushwoodInSettings = false
         setSettingsPresented(false)
         guard model.page != target else { return }
+        if target == .uninstall {
+            model.loadApps()
+        }
         runAnimated(.easeOut(duration: 0.20), reduceMotion: reduceMotion) {
             if target == .uninstall { uninstallShowingDetail = hasUninstallDetail }
             model.page = target
@@ -491,16 +627,20 @@ struct Workspace: View {
     @ViewBuilder
     private var keyboardCommandBridge: some View {
         Group {
-            if confirmIntent != nil && !model.busy {
-                Button("") {
-                    confirmIntent = nil
+            if confirmSnapshot != nil {
+                if !model.busy {
+                    Button("") {
+                        dismissConfirm()
+                    }
+                    .keyboardShortcut(.cancelAction)
                 }
-                .keyboardShortcut(.cancelAction)
-            } else if !model.results.isEmpty && !model.busy {
-                Button("") {
-                    model.results = []
+            } else if !model.results.isEmpty {
+                if !model.busy && !receiptHasActionableIssue {
+                    Button("") {
+                        model.results = []
+                    }
+                    .keyboardShortcut(.cancelAction)
                 }
-                .keyboardShortcut(.cancelAction)
             } else if showingSettings && showingHushwoodInSettings {
                 Button("") {
                     runAnimated(.easeOut(duration: 0.18), reduceMotion: reduceMotion) {

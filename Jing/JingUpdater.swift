@@ -1,5 +1,6 @@
 import AppKit
 import CryptoKit
+import Darwin
 import Foundation
 import Observation
 
@@ -22,16 +23,6 @@ enum JingUpdatePhase: Equatable, Sendable {
     case failed(String)
 }
 
-private extension JingUpdatePhase {
-    /// What a silent background check leaves behind: never surfaces its own errors.
-    var quietFallback: JingUpdatePhase {
-        switch self {
-        case .failed, .upToDate: return self
-        default: return .idle
-        }
-    }
-}
-
 @MainActor
 @Observable
 final class JingUpdater {
@@ -40,6 +31,7 @@ final class JingUpdater {
     private(set) var phase: JingUpdatePhase = .idle
 
     @ObservationIgnored private var checkTask: Task<Void, Never>?
+    @ObservationIgnored private var activeCheckID: UUID?
     @ObservationIgnored private var installTask: Task<Void, Never>?
     @ObservationIgnored private var activeDownload: DownloadHandle?
     @ObservationIgnored private var activeInstallID: UUID?
@@ -48,6 +40,9 @@ final class JingUpdater {
     init() {
         if let swapError = JingUpdaterEngine.consumeSwapErrorMessage() {
             phase = .failed(swapError)
+        }
+        Task.detached(priority: .utility) {
+            JingUpdaterEngine.cleanupStaleTempDirectories()
         }
     }
 
@@ -84,90 +79,121 @@ final class JingUpdater {
         }
     }
 
-    func checkForUpdates() {
-        runCheck(silent: false, autoInstallGate: nil)
+    var hasAvailableUpdate: Bool {
+        if case .available = phase {
+            return true
+        }
+        return false
     }
 
-    /// Background auto-update loop: checks shortly after launch and every few hours while
-    /// enabled. Silent on failure; installs only when `canInstall` reports the app is idle.
-    func setAutomaticUpdates(enabled: Bool, canInstall: @escaping @MainActor () -> Bool) {
+    func checkForUpdates() {
+        runCheck(silent: false)
+    }
+
+    /// Background auto-check loop: checks 8 seconds after launch and every 6 hours while
+    /// enabled. Silent on failure; never installs automatically.
+    func setAutomaticChecks(enabled: Bool) {
         autoTask?.cancel()
         autoTask = nil
         guard enabled else { return }
         autoTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(8))
+            do {
+                try await Task.sleep(for: .seconds(8))
+            } catch {
+                return
+            }
             while !Task.isCancelled {
                 guard let self else { return }
                 if !self.isBusy {
-                    switch self.phase {
-                    case .available:
-                        if canInstall() { self.installAvailableUpdate() }
-                    default:
-                        self.runCheck(silent: true, autoInstallGate: canInstall)
-                    }
+                    self.runCheck(silent: true)
                 }
-                // A found-but-deferred update retries soon (once Jing is in the background).
-                let pending: Bool = { if case .available = self.phase { return true }; return false }()
-                try? await Task.sleep(for: .seconds(pending ? 10 * 60 : Self.autoCheckInterval))
+                do {
+                    try await Task.sleep(for: .seconds(Self.autoCheckInterval))
+                } catch {
+                    return
+                }
             }
         }
     }
 
     private static let autoCheckInterval: TimeInterval = 6 * 60 * 60
 
-    private func runCheck(silent: Bool, autoInstallGate: (@MainActor () -> Bool)?) {
+    private func runCheck(silent: Bool) {
         guard !isBusy else { return }
-        let previousPhase = phase
-        phase = .checking
+        if silent {
+            guard checkTask == nil else { return }
+        } else {
+            checkTask?.cancel()
+            phase = .checking
+        }
 
+        let checkID = UUID()
+        activeCheckID = checkID
         let version = currentVersion
         let build = currentBuild
 
         checkTask = Task { [weak self] in
-            defer { self?.checkTask = nil }
+            defer {
+                if self?.activeCheckID == checkID {
+                    self?.checkTask = nil
+                    self?.activeCheckID = nil
+                }
+            }
             do {
                 let update = try await JingUpdaterEngine.fetchLatestUpdate(
                     currentVersion: version,
                     currentBuild: build
                 )
-                guard let self, !Task.isCancelled else { return }
-                if let update {
-                    self.phase = .available(update)
-                    if let autoInstallGate, autoInstallGate() {
-                        self.installAvailableUpdate()
+                guard let self, !Task.isCancelled, self.activeCheckID == checkID else { return }
+                if silent {
+                    guard !self.isBusy else { return }
+                    if let update {
+                        self.phase = .available(update)
+                    } else if case .available = self.phase {
+                        self.phase = .idle
                     }
                 } else {
-                    self.phase = silent ? previousPhase.quietFallback : .upToDate
+                    if let update {
+                        self.phase = .available(update)
+                    } else {
+                        self.phase = .upToDate
+                    }
                 }
             } catch is CancellationError {
-                guard let self else { return }
-                if case .checking = self.phase {
+                guard let self, self.activeCheckID == checkID else { return }
+                if !silent, case .checking = self.phase {
                     self.phase = .idle
                 }
             } catch {
-                guard let self else { return }
-                self.phase = silent
-                    ? previousPhase.quietFallback
-                    : .failed(JingUpdaterEngine.userMessage(for: error))
+                guard let self, self.activeCheckID == checkID else { return }
+                if !silent {
+                    self.phase = .failed(JingUpdaterEngine.userMessage(for: error))
+                }
             }
         }
     }
 
-    func installAvailableUpdate() {
-        guard case .available(let release) = phase else { return }
+    @discardableResult
+    func installAvailableUpdate(canInstall: @escaping @MainActor () -> Bool) -> Bool {
+        guard case .available(let release) = phase else { return false }
+        guard canInstall() else { return false }
 
         let appURL = Bundle.main.bundleURL.standardizedFileURL
         let parentURL = appURL.deletingLastPathComponent()
         guard appURL.pathExtension.lowercased() == "app",
-              !appURL.path.contains("/AppTranslocation/"),
-              FileManager.default.isWritableFile(atPath: parentURL.path) else {
-            phase = .failed("请将 Jing 放入「应用程序」文件夹后再更新")
-            return
+              !appURL.path.contains("/AppTranslocation/") else {
+            phase = .failed(String(localized: "请将 Jing 放入「应用程序」文件夹后再更新"))
+            return false
+        }
+
+        guard FileManager.default.isWritableFile(atPath: parentURL.path) else {
+            phase = .failed(String(localized: "当前账户没有应用所在目录的写入权限，无法更新"))
+            return false
         }
 
         guard JingUpdaterEngine.isAllowedGitHubURL(release.downloadURL) else {
-            phase = .failed("更新链接不受信任，已中止")
-            return
+            phase = .failed(String(localized: "更新链接不受信任，已中止"))
+            return false
         }
 
         let version = currentVersion
@@ -228,15 +254,37 @@ final class JingUpdater {
 
                 self.phase = .installing(release: release)
 
-                let currentPID = ProcessInfo.processInfo.processIdentifier
-                try await Task.detached(priority: .userInitiated) {
-                    let stagedAppURL = try JingUpdaterEngine.verifyAndStageUpdate(
+                let stageTask = Task.detached(priority: .userInitiated) {
+                    try JingUpdaterEngine.verifyAndStageUpdate(
                         dmgURL: downloadedURL,
                         workDir: dir,
                         release: release,
                         currentVersion: version,
                         currentBuild: build
                     )
+                }
+                let stagedAppURL = try await withTaskCancellationHandler {
+                    try await stageTask.value
+                } onCancel: {
+                    stageTask.cancel()
+                }
+
+                try Task.checkCancellation()
+                guard self.activeInstallID == installID else {
+                    throw CancellationError()
+                }
+
+                while !canInstall() {
+                    try Task.checkCancellation()
+                    try await Task.sleep(for: .seconds(1))
+                    try Task.checkCancellation()
+                    guard self.activeInstallID == installID else {
+                        throw CancellationError()
+                    }
+                }
+
+                let currentPID = ProcessInfo.processInfo.processIdentifier
+                try await Task.detached(priority: .userInitiated) {
                     try JingUpdaterEngine.launchSwapper(
                         currentPID: currentPID,
                         stagedAppURL: stagedAppURL,
@@ -250,15 +298,19 @@ final class JingUpdater {
                 NSApp.terminate(nil)
             } catch is CancellationError {
                 guard self.activeInstallID == installID else { return }
-                if case .downloading(_, let activeRelease) = self.phase,
-                   activeRelease == release {
+                switch self.phase {
+                case .downloading(_, let activeRelease) where activeRelease == release,
+                     .installing(let activeRelease) where activeRelease == release:
                     self.phase = .available(release)
+                default:
+                    break
                 }
             } catch {
                 guard self.activeInstallID == installID else { return }
                 self.phase = .failed(JingUpdaterEngine.userMessage(for: error))
             }
         }
+        return true
     }
 
     func cancelDownload() {
@@ -282,6 +334,8 @@ private enum JingUpdaterEngine {
     static let checkTimeout: TimeInterval = 20
     static let downloadRequestTimeout: TimeInterval = 30
     static let downloadResourceTimeout: TimeInterval = 1800
+    static let defaultProcessTimeout: TimeInterval = 120
+    static let staleTempDirectoryAge: TimeInterval = 24 * 60 * 60
     static let hashChunkSize = 1024 * 1024 // 1 MiB
     static let allowedHosts: Set<String> = [
         "api.github.com",
@@ -337,6 +391,8 @@ private enum JingUpdaterEngine {
         case bundleIDMismatch
         case notNewerVersion
         case codeSignFailed
+        case gatekeeperRejected
+        case processTimedOut
         case swapLaunchFailed
     }
 
@@ -416,14 +472,21 @@ private enum JingUpdaterEngine {
         return false
     }
 
-    static func parseBuildNumber(fromAssetName name: String) -> Int? {
-        guard name.lowercased().hasSuffix(".dmg") else { return nil }
-        let stem = name.dropLast(4)
-        guard let hyphenIndex = stem.lastIndex(of: "-") else { return nil }
-        let suffix = stem[stem.index(after: hyphenIndex)...]
-        guard !suffix.isEmpty,
-              suffix.allSatisfy({ $0.isASCII && $0.isNumber }),
-              let build = Int(suffix),
+    static func parseExactAssetBuild(name: String, expectedVersion: String) -> Int? {
+        let prefix = "Jing-\(expectedVersion)-"
+        let suffix = ".dmg"
+        guard name.hasPrefix(prefix), name.hasSuffix(suffix) else {
+            return nil
+        }
+        let start = name.index(name.startIndex, offsetBy: prefix.count)
+        let end = name.index(name.endIndex, offsetBy: -suffix.count)
+        guard start < end else {
+            return nil
+        }
+        let buildPart = name[start..<end]
+        guard buildPart.allSatisfy({ $0.isASCII && $0.isNumber }),
+              !(buildPart.count > 1 && buildPart.first == "0"),
+              let build = Int(buildPart),
               build >= 0 else {
             return nil
         }
@@ -513,11 +576,11 @@ private enum JingUpdaterEngine {
             throw UpdaterError.invalidVersion
         }
 
-        guard let matched = selectDMGAsset(from: release.assets) else {
+        guard let matched = selectDMGAsset(from: release.assets, expectedVersion: strippedVersion) else {
             throw UpdaterError.missingAsset
         }
 
-        let candidateBuild = parseBuildNumber(fromAssetName: matched.asset.name)
+        let candidateBuild = matched.build
         let currentSegments = parseStrictSemVer(stripVersionPrefix(currentVersion)) ?? [0, 1, 0]
 
         guard isCandidateNewer(
@@ -542,19 +605,28 @@ private enum JingUpdaterEngine {
         )
     }
 
-    private static func selectDMGAsset(from assets: [GitHubAsset]) -> (asset: GitHubAsset, url: URL)? {
+    private static func selectDMGAsset(
+        from assets: [GitHubAsset],
+        expectedVersion: String
+    ) -> (asset: GitHubAsset, url: URL, build: Int)? {
+        var best: (asset: GitHubAsset, url: URL, build: Int)?
         for asset in assets {
-            let lower = asset.name.lowercased()
-            guard lower.hasPrefix("jing"), lower.hasSuffix(".dmg") else {
+            guard let build = parseExactAssetBuild(name: asset.name, expectedVersion: expectedVersion) else {
                 continue
             }
             guard let url = URL(string: asset.browserDownloadURL),
                   isAllowedGitHubURL(url) else {
                 continue
             }
-            return (asset, url)
+            if let existing = best {
+                if build > existing.build {
+                    best = (asset, url, build)
+                }
+            } else {
+                best = (asset, url, build)
+            }
         }
-        return nil
+        return best
     }
 
     // MARK: Download
@@ -592,7 +664,7 @@ private enum JingUpdaterEngine {
     // MARK: Verification & Staging
 
     static func makePrivateTempDirectory() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
             .appendingPathComponent("jing-update-\(UUID().uuidString.lowercased())", isDirectory: true)
         try FileManager.default.createDirectory(
             at: dir,
@@ -600,6 +672,48 @@ private enum JingUpdaterEngine {
             attributes: [.posixPermissions: 0o700]
         )
         return dir
+    }
+
+    /// Removes leftovers of our own interrupted updates in NSTemporaryDirectory only
+    /// (`jing-update-*` directories owned by the current user and older than one day).
+    /// Never touches backup directories beside the installed app.
+    static func cleanupStaleTempDirectories() {
+        let fm = FileManager.default
+        let tempRoot = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        guard let entries = try? fm.contentsOfDirectory(
+            at: tempRoot,
+            includingPropertiesForKeys: nil,
+            options: []
+        ) else {
+            return
+        }
+
+        let currentUID = getuid()
+        let cutoff = Date().addingTimeInterval(-staleTempDirectoryAge)
+
+        for itemURL in entries {
+            guard itemURL.lastPathComponent.hasPrefix("jing-update-") else {
+                continue
+            }
+            guard let attrs = try? fm.attributesOfItem(atPath: itemURL.path),
+                  (attrs[.type] as? FileAttributeType) == .typeDirectory,
+                  let ownerID = (attrs[.ownerAccountID] as? NSNumber)?.uint32Value,
+                  ownerID == currentUID,
+                  let modDate = attrs[.modificationDate] as? Date,
+                  modDate < cutoff else {
+                continue
+            }
+
+            let mountURL = itemURL.appendingPathComponent("mount", isDirectory: true)
+            if fm.fileExists(atPath: mountURL.path),
+               let dirVol = try? itemURL.resourceValues(forKeys: [.volumeIdentifierKey]).volumeIdentifier,
+               let mountVol = try? mountURL.resourceValues(forKeys: [.volumeIdentifierKey]).volumeIdentifier,
+               !dirVol.isEqual(mountVol) {
+                continue
+            }
+
+            try? fm.removeItem(at: itemURL)
+        }
     }
 
     static func verifyAndStageUpdate(
@@ -642,7 +756,8 @@ private enum JingUpdaterEngine {
                 if attachAttempted {
                     _ = try? runProcess(
                         executable: "/usr/bin/hdiutil",
-                        arguments: ["detach", mountDir.path, "-force"]
+                        arguments: ["detach", mountDir.path, "-force"],
+                        timeout: 30
                     )
                 }
             }
@@ -755,6 +870,20 @@ private enum JingUpdaterEngine {
             throw UpdaterError.codeSignFailed
         }
 
+        // 6. Verify Gatekeeper / notarization assessment via spctl
+        let spctlResult = try runProcess(
+            executable: "/usr/sbin/spctl",
+            arguments: [
+                "--assess",
+                "--type",
+                "execute",
+                stagedAppURL.path,
+            ]
+        )
+        guard spctlResult.exitCode == 0 else {
+            throw UpdaterError.gatekeeperRejected
+        }
+
         return stagedAppURL
     }
 
@@ -803,136 +932,176 @@ private enum JingUpdaterEngine {
         let errorMarkerURL = swapErrorMarkerURL
         try? FileManager.default.removeItem(at: errorMarkerURL)
 
+        let readyFileURL = workDir.appendingPathComponent("swapper.ready", isDirectory: false)
+        try? FileManager.default.removeItem(at: readyFileURL)
+
         let swapUUID = UUID().uuidString.lowercased()
-        let script = """
-        import os
-        import shutil
-        import signal
-        import subprocess
-        import sys
-        import time
+        let backupPath = destinationAppURL.standardizedFileURL.deletingLastPathComponent()
+            .appendingPathComponent(".jing-update-backup-\(swapUUID)/Jing.app").path
+        let script = #"""
+        # Logging out must not stop the swap between its two renames.
+        trap '' HUP INT TERM
+        umask 077
 
-        try:
-            os.setsid()
-        except OSError:
-            pass
-        try:
-            signal.signal(signal.SIGHUP, signal.SIG_IGN)
-        except OSError:
-            pass
+        if [ "$#" -lt 10 ]; then
+            exit 1
+        fi
 
-        pid = int(sys.argv[1])
-        staged_src = sys.argv[2]
-        dest_app = os.path.abspath(sys.argv[3])
-        work_dir = sys.argv[4]
-        swap_id = sys.argv[5]
-        error_marker = sys.argv[6]
+        pid="$1"
+        staged_src="$2"
+        dest_app="$3"
+        work_dir="$4"
+        swap_id="$5"
+        error_marker="$6"
+        timeout_message="$8"
+        recovery_failed_message="$9"
+        restored_message="${10}"
+        ready_file="$7"
 
-        def write_error(message):
-            try:
-                marker_dir = os.path.dirname(error_marker)
-                if marker_dir:
-                    os.makedirs(marker_dir, mode=0o700, exist_ok=True)
-                with open(error_marker, "w", encoding="utf-8") as fh:
-                    fh.write(message)
-            except Exception:
-                pass
+        case "$pid" in
+            ''|*[!0-9]*) exit 1 ;;
+        esac
+        case "$dest_app" in
+            /*) ;;
+            *) exit 1 ;;
+        esac
+        case "$swap_id" in
+            ''|*/*) exit 1 ;;
+        esac
+        if [ -z "$staged_src" ] || [ -z "$work_dir" ] || [ -z "$error_marker" ] || [ -z "$ready_file" ]; then
+            exit 1
+        fi
 
-        def reopen_app(app_path):
-            if not app_path or not os.path.exists(app_path):
-                return
-            subprocess.run(
-                ["/usr/bin/open", app_path],
-                check=False,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
+        while [ "${dest_app%/}" != "$dest_app" ] && [ "$dest_app" != "/" ]; do
+            dest_app="${dest_app%/}"
+        done
 
-        parent_dir = os.path.dirname(dest_app)
-        same_vol_stage = os.path.join(parent_dir, f".jing-update-stage-{swap_id}")
-        backup_dir = os.path.join(parent_dir, f".jing-update-backup-{swap_id}")
-        backup_app = os.path.join(backup_dir, "Jing.app")
+        if ! printf 'ready\n' > "$ready_file"; then
+            exit 1
+        fi
 
-        deadline = time.monotonic() + 30.0
-        while time.monotonic() < deadline:
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
+        write_error() {
+            local msg="$1"
+            local marker_dir="${error_marker%/*}"
+            if [ -n "$marker_dir" ] && [ "$marker_dir" != "$error_marker" ]; then
+                /bin/mkdir -p -m 0700 -- "$marker_dir" 2>/dev/null || true
+            fi
+            printf '%s' "$msg" > "$error_marker" 2>/dev/null || true
+        }
+
+        reopen_app() {
+            local app_path="$1"
+            if [ -n "$app_path" ] && [ -e "$app_path" ]; then
+                /usr/bin/open "$app_path" </dev/null >/dev/null 2>&1 || true
+            fi
+        }
+
+        parent_dir="${dest_app%/*}"
+        if [ -z "$parent_dir" ]; then
+            parent_dir="/"
+        fi
+        same_vol_stage="$parent_dir/.jing-update-stage-$swap_id"
+        backup_dir="$parent_dir/.jing-update-backup-$swap_id"
+        backup_app="$backup_dir/Jing.app"
+
+        waited=0
+        exited=0
+        while [ "$waited" -lt 300 ]; do
+            if ! kill -0 "$pid" 2>/dev/null; then
+                exited=1
                 break
-            except PermissionError:
-                pass
-            time.sleep(0.1)
-        else:
-            write_error("旧版本退出超时，未能完成更新安装")
-            shutil.rmtree(work_dir, ignore_errors=True)
-            sys.exit(1)
+            fi
+            /bin/sleep 0.1
+            waited=$((waited + 1))
+        done
 
-        moved_old = False
-        swapped_new = False
-        restored_old = False
-        try:
-            if os.path.lexists(same_vol_stage):
-                raise RuntimeError("stage path already exists")
-            subprocess.run(
-                ["/usr/bin/ditto", staged_src, same_vol_stage],
-                check=True,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            os.makedirs(backup_dir, mode=0o700, exist_ok=False)
-            os.rename(dest_app, backup_app)
-            moved_old = True
-            os.rename(same_vol_stage, dest_app)
-            swapped_new = True
-        except Exception:
-            if moved_old and not swapped_new and os.path.exists(backup_app) and not os.path.exists(dest_app):
-                try:
-                    os.rename(backup_app, dest_app)
-                    restored_old = True
-                except Exception:
-                    restored_old = False
-            shutil.rmtree(same_vol_stage, ignore_errors=True)
-            if not moved_old or restored_old:
-                shutil.rmtree(backup_dir, ignore_errors=True)
-            shutil.rmtree(work_dir, ignore_errors=True)
-            if moved_old and not restored_old and os.path.exists(backup_app):
-                write_error(f"更新失败且恢复原位未成功，旧版已保留在 {backup_app}")
-                reopen_app(backup_app)
-            else:
-                write_error("更新安装未完成，已恢复原版本")
-                reopen_app(dest_app)
-            sys.exit(1)
+        if [ "$exited" -ne 1 ]; then
+            write_error "$timeout_message"
+            /bin/rm -rf -- "$work_dir" 2>/dev/null || true
+            exit 1
+        fi
 
-        shutil.rmtree(backup_dir, ignore_errors=True)
-        shutil.rmtree(work_dir, ignore_errors=True)
-        try:
-            if os.path.exists(error_marker):
-                os.remove(error_marker)
-        except Exception:
-            pass
-        subprocess.run(
-            ["/usr/bin/xattr", "-dr", "com.apple.quarantine", dest_app],
-            check=False,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        reopen_app(dest_app)
-        """
+        created_stage=0
+        created_backup_dir=0
+        moved_old=0
+        swapped_new=0
+        restored_old=0
+
+        fail_and_recover() {
+            if [ "$moved_old" -eq 1 ] && [ "$swapped_new" -eq 0 ] && [ -e "$backup_app" ] && [ ! -e "$dest_app" ] && [ ! -L "$dest_app" ]; then
+                if /bin/mv -- "$backup_app" "$dest_app" 2>/dev/null; then
+                    restored_old=1
+                else
+                    restored_old=0
+                fi
+            fi
+            if [ "$created_stage" -eq 1 ]; then
+                /bin/rm -rf -- "$same_vol_stage" 2>/dev/null || true
+            fi
+            if [ "$created_backup_dir" -eq 1 ] && { [ "$moved_old" -eq 0 ] || [ "$restored_old" -eq 1 ]; }; then
+                /bin/rm -rf -- "$backup_dir" 2>/dev/null || true
+            fi
+            /bin/rm -rf -- "$work_dir" 2>/dev/null || true
+            if [ "$moved_old" -eq 1 ] && [ "$restored_old" -eq 0 ] && [ -e "$backup_app" ]; then
+                write_error "$recovery_failed_message"
+                reopen_app "$backup_app"
+            else
+                write_error "$restored_message"
+                reopen_app "$dest_app"
+            fi
+            exit 1
+        }
+
+        if [ -e "$same_vol_stage" ] || [ -L "$same_vol_stage" ]; then
+            fail_and_recover
+        fi
+
+        created_stage=1
+        if ! /usr/bin/ditto "$staged_src" "$same_vol_stage" </dev/null >/dev/null 2>&1; then
+            fail_and_recover
+        fi
+
+        if ! /bin/mkdir -m 0700 -- "$backup_dir" 2>/dev/null; then
+            fail_and_recover
+        fi
+        created_backup_dir=1
+
+        if ! /bin/mv -- "$dest_app" "$backup_app" 2>/dev/null; then
+            fail_and_recover
+        fi
+        moved_old=1
+
+        if [ -e "$dest_app" ] || [ -L "$dest_app" ]; then
+            fail_and_recover
+        fi
+
+        if ! /bin/mv -- "$same_vol_stage" "$dest_app" 2>/dev/null; then
+            fail_and_recover
+        fi
+        swapped_new=1
+
+        /bin/rm -rf -- "$backup_dir" 2>/dev/null || true
+        /bin/rm -rf -- "$work_dir" 2>/dev/null || true
+        /bin/rm -f -- "$error_marker" 2>/dev/null || true
+        reopen_app "$dest_app"
+        """#
 
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        process.executableURL = URL(fileURLWithPath: "/bin/bash")
         process.arguments = [
             "-c",
             script,
+            "jing-updater-swap",
             String(currentPID),
             stagedAppURL.path,
-            destinationAppURL.path,
+            destinationAppURL.standardizedFileURL.path,
             workDir.path,
             swapUUID,
             errorMarkerURL.path,
+            readyFileURL.path,
+            String(localized: "旧版本退出超时，未能完成更新安装"),
+            String(localized: "更新失败且恢复原位未成功，旧版已保留在 \(backupPath)"),
+            String(localized: "更新安装未完成，已恢复原版本"),
         ]
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
@@ -943,13 +1112,34 @@ private enum JingUpdaterEngine {
         } catch {
             throw UpdaterError.swapLaunchFailed
         }
+
+        let deadline = Date().addingTimeInterval(5.0)
+        var isReady = false
+        while Date() < deadline {
+            if FileManager.default.fileExists(atPath: readyFileURL.path) {
+                isReady = true
+                break
+            }
+            if !process.isRunning {
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+
+        if !isReady && !FileManager.default.fileExists(atPath: readyFileURL.path) {
+            if process.isRunning {
+                process.terminate()
+            }
+            throw UpdaterError.swapLaunchFailed
+        }
     }
 
     // MARK: Process Execution & Error Messages
 
     static func runProcess(
         executable: String,
-        arguments: [String]
+        arguments: [String],
+        timeout: TimeInterval = defaultProcessTimeout
     ) throws -> ProcessResult {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
@@ -961,30 +1151,61 @@ private enum JingUpdaterEngine {
         process.standardOutput = stdoutPipe
         process.standardError = stderrPipe
 
+        let exitSemaphore = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in
+            exitSemaphore.signal()
+        }
+
         try process.run()
 
         let stdoutHandle = stdoutPipe.fileHandleForReading
         let stderrHandle = stderrPipe.fileHandleForReading
         let stderrBox = LockedBox(Data())
-        let group = DispatchGroup()
+        let drainGroup = DispatchGroup()
 
-        group.enter()
+        drainGroup.enter()
         DispatchQueue.global(qos: .utility).async {
-            _ = try? stdoutHandle.readToEnd()
+            while let chunk = try? stdoutHandle.read(upToCount: 65536), !chunk.isEmpty {
+                // Drain continuously so a full stdout pipe can never deadlock the child.
+            }
             try? stdoutHandle.close()
-            group.leave()
+            drainGroup.leave()
         }
 
-        group.enter()
+        drainGroup.enter()
         DispatchQueue.global(qos: .utility).async {
-            let data = (try? stderrHandle.readToEnd()) ?? Data()
+            var collected = Data()
+            let maxStderrBytes = 64 * 1024
+            while let chunk = try? stderrHandle.read(upToCount: 65536), !chunk.isEmpty {
+                if collected.count < maxStderrBytes {
+                    let remaining = maxStderrBytes - collected.count
+                    collected.append(chunk.prefix(remaining))
+                }
+            }
             try? stderrHandle.close()
-            stderrBox.set(data)
-            group.leave()
+            stderrBox.set(collected)
+            drainGroup.leave()
+        }
+
+        let effectiveTimeout = max(timeout, 0.1)
+        let waitResult = exitSemaphore.wait(timeout: .now() + effectiveTimeout)
+        if waitResult == .timedOut {
+            let pid = process.processIdentifier
+            if process.isRunning {
+                process.terminate()
+                if exitSemaphore.wait(timeout: .now() + .seconds(2)) == .timedOut,
+                   process.isRunning,
+                   pid > 0 {
+                    _ = Darwin.kill(pid, SIGKILL)
+                    _ = exitSemaphore.wait(timeout: .now() + .seconds(2))
+                }
+            }
+            _ = drainGroup.wait(timeout: .now() + .seconds(2))
+            throw UpdaterError.processTimedOut
         }
 
         process.waitUntilExit()
-        group.wait()
+        _ = drainGroup.wait(timeout: .now() + .seconds(5))
 
         let stderrText = String(data: stderrBox.get(), encoding: .utf8) ?? ""
         return ProcessResult(exitCode: process.terminationStatus, stderr: stderrText)
@@ -994,43 +1215,47 @@ private enum JingUpdaterEngine {
         if let updaterError = error as? UpdaterError {
             switch updaterError {
             case .httpStatus(403), .httpStatus(429):
-                return "检查更新过于频繁，请稍后再试"
+                return String(localized: "检查更新过于频繁，请稍后再试")
             case .httpStatus(let code):
-                return "请求失败（HTTP \(code)）"
+                return String(localized: "请求失败（HTTP \(code)）")
             case .releaseUnavailable:
-                return "暂未找到已发布版本，或更新源不可访问"
+                return String(localized: "暂未找到已发布版本，或更新源不可访问")
             case .untrustedRedirect:
-                return "更新链接不受信任，已中止"
+                return String(localized: "更新链接不受信任，已中止")
             case .invalidRelease:
-                return "未找到可用的正式版本"
+                return String(localized: "未找到可用的正式版本")
             case .invalidVersion:
-                return "版本号格式无效"
+                return String(localized: "版本号格式无效")
             case .missingAsset:
-                return "未找到可用的安装包"
+                return String(localized: "未找到可用的安装包")
             case .decodeFailed:
-                return "更新信息解析失败"
+                return String(localized: "更新信息解析失败")
             case .downloadIncomplete:
-                return "安装包下载未完成"
+                return String(localized: "安装包下载未完成")
             case .sizeMismatch:
-                return "安装包大小校验失败"
+                return String(localized: "安装包大小校验失败")
             case .checksumMismatch:
-                return "安装包摘要校验失败"
+                return String(localized: "安装包摘要校验失败")
             case .mountFailed:
-                return "无法打开安装包映像"
+                return String(localized: "无法打开安装包映像")
             case .appNotFoundInDMG:
-                return "安装包中未找到有效的 Jing.app"
+                return String(localized: "安装包中未找到有效的 Jing.app")
             case .copyFailed:
-                return "无法复制新版应用"
+                return String(localized: "无法复制新版应用")
             case .invalidAppBundle:
-                return "新版应用信息无效"
+                return String(localized: "新版应用信息无效")
             case .bundleIDMismatch:
-                return "新版应用身份不匹配"
+                return String(localized: "新版应用身份不匹配")
             case .notNewerVersion:
-                return "安装包版本不高于当前版本"
+                return String(localized: "安装包版本不高于当前版本")
             case .codeSignFailed:
-                return "新版应用签名校验失败"
+                return String(localized: "新版应用签名校验失败")
+            case .gatekeeperRejected:
+                return String(localized: "新版应用未通过系统安全评估")
+            case .processTimedOut:
+                return String(localized: "更新校验或解压超时，请稍后再试")
             case .swapLaunchFailed:
-                return "无法启动更新安装程序"
+                return String(localized: "无法启动更新安装程序")
             }
         }
 
@@ -1042,21 +1267,21 @@ private enum JingUpdaterEngine {
                  .cannotConnectToHost,
                  .dnsLookupFailed,
                  .dataNotAllowed:
-                return "网络连接不可用，请检查网络后重试"
+                return String(localized: "网络连接不可用，请检查网络后重试")
             case .timedOut:
-                return "网络请求超时，请稍后再试"
+                return String(localized: "网络请求超时，请稍后再试")
             case .secureConnectionFailed,
                  .serverCertificateUntrusted,
                  .serverCertificateHasBadDate,
                  .serverCertificateHasUnknownRoot,
                  .serverCertificateNotYetValid:
-                return "安全连接验证失败"
+                return String(localized: "安全连接验证失败")
             default:
-                return "网络请求失败，请稍后再试"
+                return String(localized: "网络请求失败，请稍后再试")
             }
         }
 
-        return "更新失败，请稍后再试"
+        return String(localized: "更新失败，请稍后再试")
     }
 }
 

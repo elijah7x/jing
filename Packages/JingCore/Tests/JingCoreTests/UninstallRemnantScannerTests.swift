@@ -74,7 +74,7 @@ final class UninstallRemnantScannerTests: XCTestCase {
             let item = try XCTUnwrap(plan.items.first { $0.path == library + relative })
             XCTAssertEqual(item.section, section)
             XCTAssertEqual(item.reason, reason)
-            XCTAssertEqual(item.policy, .recommended)
+            XCTAssertEqual(item.policy, reason == "disposable" ? .recommended : .review)
             XCTAssertEqual(item.availability, .immediate)
             XCTAssertEqual(item.bundleID, app.bundleID)
             XCTAssertEqual(item.count, 1)
@@ -82,6 +82,40 @@ final class UninstallRemnantScannerTests: XCTestCase {
         }
         XCTAssertEqual(plan.knownBytes, plan.items.compactMap(\.bytes).reduce(0, +))
         XCTAssertEqual(plan.unknownSizes, plan.items.filter { $0.bytes == nil }.count)
+    }
+
+    func testDefaultPersonalDataPolicy() async throws {
+        let f = try RemnantFixture()
+        defer { f.remove() }
+        let id = "org.acme.MoonLight"
+        let app = try f.app("Moon Light", id)
+        for key in [id + ".Widget", "org.acme.Shared"] {
+            try f.plist(app.path + "/Contents/PlugIns/" + key + ".appex/Contents/Info.plist",
+                        ["CFBundleIdentifier": key])
+        }
+        let cases: [(String, MolePolicy, String)] = [
+            ("Preferences/" + id + ".plist", .recommended, "personalData"),
+            ("Application Support/" + id, .recommended, "personalData"),
+            ("Containers/" + id + ".Widget", .recommended, "personalData"),
+            ("Containers/org.acme.Shared", .review, "personalData"),
+            ("Containers/" + id + ".Other", .review, "personalData"),
+            ("Application Support/Moon-Light", .review, "personalData"),
+            ("Preferences/ByHost/" + id + ".123.plist", .review, "personalData"),
+            ("Group Containers/TEAM." + id + ".shared", .review, "personalData"),
+            ("Caches/" + id, .recommended, "disposable"),
+            ("Logs/MoonLight", .recommended, "disposable")
+        ]
+        let library = f.home + "/Library/"
+        for (relative, _, _) in cases {
+            if relative.hasSuffix(".plist") { try f.plist(library + relative, [:]) }
+            else { try f.directory(library + relative) }
+        }
+        let plan = try await f.scan(app)
+        for (relative, policy, reason) in cases {
+            let item = try XCTUnwrap(plan.items.first { $0.path == library + relative }, relative)
+            XCTAssertEqual(item.policy, policy, relative)
+            XCTAssertEqual(item.reason, reason, relative)
+        }
     }
 
     func testDataHoldbacks() async throws {

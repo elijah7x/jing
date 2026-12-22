@@ -1,13 +1,37 @@
 import Darwin
 import Foundation
 import CoreFoundation
+import os
 
 public struct CleanDeveloperScanner: Sendable {
-    public init() {}
+    private let projectTimeout: TimeInterval?
+
+    public init() { projectTimeout = nil }
+    init(projectTimeout: TimeInterval) { self.projectTimeout = projectTimeout }
 
     public func scanDeveloperTools(context: CleanScanContext) async -> [RawCleanRecord] {
-        FastDiskKit.withNoDatalessMaterialization {
-            DeveloperPlan(context).scan()
+        let roots = FastDiskKit.withNoDatalessMaterialization { DeveloperPlan(context).projectRoots() }
+        let targets = await withTaskGroup(of: (Int, [String]).self) { group in
+            var results = Array(repeating: [String](), count: roots.count)
+            func enqueue(_ index: Int) {
+                guard roots.indices.contains(index) else { return }
+                group.addTask {
+                    FastDiskKit.withNoDatalessMaterialization {
+                        (index, DeveloperPlan(context).projectTargets(roots[index], timeout: self.projectTimeout))
+                    }
+                }
+            }
+            for i in 0..<4 { enqueue(i) }
+            var next = 4
+            for await (index, paths) in group {
+                results[index] = paths
+                if !Task.isCancelled { enqueue(next) }
+                next += 1
+            }
+            return results.flatMap { $0 }
+        }
+        return FastDiskKit.withNoDatalessMaterialization {
+            DeveloperPlan(context).scan(projects: targets)
         }
     }
 }
@@ -31,9 +55,9 @@ private final class DeveloperPlan {
         home = context.home
     }
 
-    func scan() -> [RawCleanRecord] {
+    func scan(projects: [String]) -> [RawCleanRecord] {
         packages()
-        projects()
+        for path in projects { emit(path) }
         mobile()
         agents()
         editors()
@@ -63,7 +87,7 @@ private final class DeveloperPlan {
             ? String(real.dropFirst(8))
             : real
         guard normalizedReal == root else { return [] }
-        return context.listingCache.entries(in: root).filter {
+        return context.entries(root).filter {
             !$0.isSymlink && (hidden || !$0.name.hasPrefix("."))
         }
     }
@@ -284,7 +308,7 @@ private final class DeveloperPlan {
             contents([runtime.path + "/Contents/Resources/RuntimeRoot/System/Library/Caches"], sim)
         }
         let devices = core + "Devices"
-        if sim == nil, directory(devices), physical(devices) == absolute(devices),
+        if CleanDisk.hasDeveloperTools, sim == nil, directory(devices), physical(devices) == absolute(devices),
            let output = CleanDisk.run("/usr/bin/xcrun", ["simctl", "list", "devices", "unavailable"],
                                       until: CleanDisk.now + 2, home: home) {
             for line in String(decoding: output, as: UTF8.self).split(separator: "\n") {
@@ -439,31 +463,30 @@ private final class DeveloperPlan {
         }
     }
 
-    func projects() {
-        let deadline = CleanDisk.now + 0.45
+    typealias ProjectRoot = (path: String, probe: Bool)
+
+    private static let prune: Set<String> = ["Library", ".Trash", "node_modules", ".tmp", ".git", ".svn", ".hg", ".venv",
+            "venv", ".pnpm-store", ".fvm", "DerivedData", "Pods", "miniconda3", "anaconda3", "miniforge3",
+            "mambaforge", "site-packages", "target", "dist", ".build", ".gradle", "Index.noindex", "_cacache",
+            "CloudStorage", "Mobile Documents", "Box", "Box Sync", "MEGA", "Nutstore", "坚果云"]
+    func skip(_ name: String) -> Bool {
+        Self.prune.contains(name) || name.hasPrefix(".build-")
+            || ["dropbox", "onedrive", "google drive", "icloud drive"].contains { name.lowercased().hasPrefix($0) }
+    }
+
+    func projectRoots() -> [ProjectRoot] {
         let config = home + "/.config/mole/purge_paths"
         var roots = [String]()
         var s = stat()
         if lstat(config, &s) == 0 {
-            guard let bytes = data(config), let text = String(data: bytes, encoding: .utf8) else { return }
+            guard let bytes = data(config), let text = String(data: bytes, encoding: .utf8) else { context.issues.insert(.unreadable); return [] }
             for raw in text.components(separatedBy: .newlines) {
                 let path = raw.trimmingCharacters(in: .whitespaces)
                 if path.isEmpty || path.hasPrefix("#") { continue }
                 roots.append(path.hasPrefix("~/") ? home + String(path.dropFirst()) : path)
             }
-        } else if errno != ENOENT { return }
+        } else if errno != ENOENT { context.issues.insert(.unreadable); return [] }
 
-        let prune: Set<String> = ["Library", ".Trash", "node_modules", ".tmp", ".git", ".svn", ".hg", ".venv",
-            "venv", ".pnpm-store", ".fvm", "DerivedData", "Pods", "miniconda3", "anaconda3", "miniforge3",
-            "mambaforge", "site-packages", "target", "dist", ".build", ".gradle", "Index.noindex", "_cacache",
-            "CloudStorage", "Mobile Documents", "Box", "Box Sync", "MEGA", "Nutstore", "坚果云"]
-        func skip(_ name: String) -> Bool {
-            prune.contains(name) || name.hasPrefix(".build-")
-                || ["dropbox", "onedrive", "google drive", "icloud drive"].contains { name.lowercased().hasPrefix($0) }
-        }
-        let markers: Set<String> = ["package.json", "Cargo.toml", "go.mod", "pyproject.toml", "requirements.txt",
-            "pom.xml", "build.gradle", "terragrunt.hcl", "Gemfile", "composer.json", "pubspec.yaml", "Package.swift",
-            "Makefile", "build.zig", "build.zig.zon", ".git"]
         var probes = [String]()
         if roots.isEmpty {
             roots = ["www", "dev", "Projects", "GitHub", "Code", "Workspace", "Repos", "Development",
@@ -473,52 +496,135 @@ private final class DeveloperPlan {
                     && !["Applications", "Movies", "Music", "Pictures", "Public"].contains($0.name)
             }.map(\.path)
         }
-        for root in roots + probes {
-            guard CleanDisk.now < deadline, !Task.isCancelled else { break }
-            guard root.hasPrefix("/"), !root.split(separator: "/").contains(where: { skip(String($0)) }),
-                  directory(root), physical(root) == root else { continue }
-            var indicated = !probes.contains(root)
-            var targets = [String]()
-            func walk(_ dir: String, depth: Int) {
-                guard depth < 4, CleanDisk.now < deadline,
-                      let names = CleanDisk.names(dir, until: deadline) else { return }
-                for name in names {
-                    guard CleanDisk.now < deadline else { return }
-                    if markers.contains(name) { indicated = true }
-                    if skip(name) { continue }
-                    let p = dir + "/" + name
-                    switch name {
-                    case "__pycache__":
-                        if children(p, hidden: true).contains(where: {
-                            $0.isRegularFile && ($0.name.hasSuffix(".pyc") || $0.name.hasSuffix(".pyo"))
-                        }) { targets.append(p) }
-                    case ".next":
-                        targets += children(p + "/cache").map(\.path)
-                    case ".dart_tool":
-                        if directory(p) {
-                            targets.append(p)
-                            if directory(dir + "/build") { targets.append(dir + "/build") }
-                        }
-                    default:
-                        if depth < 3 && directory(p) { walk(p, depth: depth + 1) }
-                    }
+        return roots.map { ($0, false) } + probes.map { ($0, true) }
+    }
+
+    func projectTargets(_ source: ProjectRoot, timeout: TimeInterval?) -> [String] {
+        let root = source.path
+        guard root.hasPrefix("/"), !root.split(separator: "/").contains(where: { skip(String($0)) }),
+              let info = CleanDisk.local(root, S_IFDIR), physical(root) == root else { return [] }
+        let raw = env["MOLE_PROJECT_CACHE_SCAN_TIMEOUT"] ?? ""
+        let seconds = raw.range(of: #"^[0-9]+(\.[0-9]+)?$"#, options: .regularExpression) != nil ? Double(raw) : nil
+        let configured = seconds.flatMap { $0 > 0 && $0.isFinite ? $0 : nil }
+        let deadline = CleanDisk.now + (timeout ?? configured ?? 15)
+        let markers: Set<String> = ["package.json", "Cargo.toml", "go.mod", "pyproject.toml", "requirements.txt",
+            "pom.xml", "build.gradle", "terragrunt.hcl", "Gemfile", "composer.json", "pubspec.yaml", "Package.swift",
+            "Makefile", "build.zig", "build.zig.zon", ".git"]
+        let found = Found(indicated: !source.probe)
+        // Returns the folders to visit next, or nil when this one could not be read in full.
+        func visit(_ dir: String) -> [String]? {
+            guard let entries = CleanDisk.entries(dir, until: deadline) else {
+                context.unreadable(dir, error: errno)
+                return nil
+            }
+            var folders = [String]()
+            for entry in entries {
+                guard CleanDisk.now < deadline, !Task.isCancelled else { return nil }
+                let name = entry.name
+                if markers.contains(name) { found.indicate() }
+                if !entry.mayBeDirectory || skip(name) { continue }
+                let path = dir + "/" + name
+                guard let child = CleanDisk.local(path, S_IFDIR), child.st_dev == info.st_dev else { continue }
+                switch name {
+                case "__pycache__", ".next", ".dart_tool": found.add(path)
+                default: folders.append(path)
                 }
             }
-            walk(root, depth: 0)
-            if indicated {
-                for p in targets {
-                    guard CleanDisk.now < deadline else { return }
-                    if projectTargetIsUntracked(p, deadline: deadline) { emit(p) }
+            return folders
+        }
+        // List the top levels first, then share the subtrees among a few threads.
+        let maximum = 8, split = 3
+        var level = [root], depth = 0
+        while depth < split, !level.isEmpty, !found.failed {
+            var next = [String]()
+            for dir in level {
+                guard let folders = visit(dir) else { found.fail(); break }
+                next += folders
+            }
+            level = next
+            depth += 1
+        }
+        if !found.failed {
+            Self.concurrently(level.count) { index in
+                var pending = [(level[index], split)]
+                while let (dir, depth) = pending.popLast(), !found.failed {
+                    guard let folders = visit(dir) else { found.fail(); return }
+                    if depth < maximum { pending += folders.map { ($0, depth + 1) } }
                 }
+            }
+        }
+        guard !found.failed, CleanDisk.now < deadline else {
+            if CleanDisk.now >= deadline { context.issues.insert(.unreadable) }
+            return []
+        }
+        let matches = found.matches.sorted(), indicated = found.indicated
+        guard indicated else { return [] }
+        // Many projects or a slow Git must not hold up the whole scan. Unchecked targets are left out.
+        let limit = CleanDisk.now + 15
+        func next() -> TimeInterval { min(limit, CleanDisk.now + 5) }
+        var targets = [String]()
+        for path in matches {
+            guard !Task.isCancelled else { break }
+            switch (path as NSString).lastPathComponent {
+            case "__pycache__":
+                if children(path, hidden: true).contains(where: {
+                    $0.isRegularFile && ($0.name.hasSuffix(".pyc") || $0.name.hasSuffix(".pyo"))
+                }) { targets.append(path) }
+            case ".next":
+                targets += children(path + "/cache").map(\.path)
+            case ".dart_tool":
+                // Only the Git answer for .dart_tool gates both siblings.
+                guard gitUntracked(path, deadline: next()) else { continue }
+                targets.append(path)
+                let build = (path as NSString).deletingLastPathComponent + "/build"
+                if directory(build) { targets.append(build) }
+            default: break
+            }
+        }
+        let untracked = Found(indicated: true)
+        Self.concurrently(targets.count) { index in
+            if projectTargetIsUntracked(targets[index], deadline: next()) { untracked.add(targets[index]) }
+        }
+        let kept = Set(untracked.matches)
+        return targets.filter(kept.contains)
+    }
+
+    private final class Found: @unchecked Sendable {
+        private let lock = NSLock()
+        private var paths = [String](), marked: Bool, stopped = false
+        init(indicated: Bool) { marked = indicated }
+        var matches: [String] { lock.withLock { paths } }
+        var indicated: Bool { lock.withLock { marked } }
+        var failed: Bool { lock.withLock { stopped } }
+        func add(_ path: String) { lock.withLock { paths.append(path) } }
+        func indicate() { lock.withLock { marked = true } }
+        func fail() { lock.withLock { stopped = true } }
+    }
+
+    /// Runs `body` for every index on at most four threads and waits for all of them.
+    private static func concurrently(_ count: Int, _ body: (Int) -> Void) {
+        let position = OSAllocatedUnfairLock(initialState: 0)
+        DispatchQueue.concurrentPerform(iterations: min(4, count)) { _ in
+            FastDiskKit.withNoDatalessMaterialization {
+                while let next = position.withLock({ index -> Int? in
+                    guard index < count else { return nil }
+                    defer { index += 1 }
+                    return index
+                }) { body(next) }
             }
         }
     }
 
     func projectTargetIsUntracked(_ path: String, deadline: TimeInterval) -> Bool {
         guard physical(path) == path else { return false }
+        defer { if CleanDisk.now >= deadline { context.issues.insert(.unreadable) } }
         var pending = directory(path) ? [path] : []
         while let dir = pending.popLast() {
-            guard let names = CleanDisk.names(dir, until: deadline), !names.contains(".git") else { return false }
+            guard let names = CleanDisk.names(dir, until: deadline) else {
+                context.unreadable(dir, error: errno)
+                return false
+            }
+            guard !names.contains(".git") else { return false }
             for name in names {
                 let child = dir + "/" + name
                 var s = stat()
@@ -526,11 +632,17 @@ private final class DeveloperPlan {
                 if s.st_mode & S_IFMT == S_IFDIR { pending.append(child) }
             }
         }
+        return gitUntracked(path, deadline: deadline)
+    }
+
+    func gitUntracked(_ path: String, deadline: TimeInterval) -> Bool {
+        defer { if CleanDisk.now >= deadline { context.issues.insert(.unreadable) } }
         var repo = (path as NSString).deletingLastPathComponent
         while !repo.isEmpty {
             let prefix = repo == "/" ? "/" : repo + "/"
             var s = stat()
             if lstat(prefix + ".git", &s) == 0 {
+                guard CleanDisk.hasDeveloperTools else { return false }
                 let args = ["-c", "core.fsmonitor=false", "--git-dir=" + prefix + ".git", "--work-tree=" + repo,
                             "-C", repo, "ls-files", "-z", "--", ":(top,literal,icase)" + String(path.dropFirst(prefix.count))]
                 return CleanDisk.run("/usr/bin/git", args, until: deadline, home: home)?.isEmpty == true
@@ -632,8 +744,7 @@ private final class DeveloperPlan {
             return Int(raw)
         }
         var installedBuild: Int?
-        if let result = CleanDisk.run("/usr/bin/mdfind", ["kMDItemCFBundleIdentifier == 'com.openai.codex'"],
-                                      until: CleanDisk.now + 0.15, home: home) {
+        if let result = context.spotlight(["kMDItemCFBundleIdentifier == 'com.openai.codex'"], seconds: 0.15) {
             let indexed = String(decoding: result, as: UTF8.self).components(separatedBy: "\n").filter {
                 $0.hasSuffix(".app") && !$0.hasPrefix(home + "/Library/Caches/")
             }

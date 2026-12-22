@@ -34,7 +34,20 @@ public struct CleanAppsAndLeftoversScanner: Sendable {
     }
 
     public func scanAppLeftovers(context: CleanScanContext) -> [RawCleanRecord] {
-        scan(context, "App leftovers") { $0.leftovers() }
+        scanAppLeftovers(context: context, environment: ProcessInfo.processInfo.environment) { id in
+            context.spotlight(["kMDItemCFBundleIdentifier == '\(id)'"], seconds: 5)
+        }
+    }
+
+    func scanAppLeftovers(context: CleanScanContext, environment: [String: String],
+                          lookup: @Sendable (String) -> Data?) -> [RawCleanRecord] {
+        guard context.inventoryComplete else {
+            context.issues.insert(.appInventory)
+            return []
+        }
+        let raw = environment["MOLE_ORPHAN_AGE_DAYS"] ?? ""
+        let days = raw.isEmpty ? 30 : Int64(raw)
+        return scan(context, "App leftovers") { $0.leftovers(days: days, lookup: lookup) }
     }
 
     public func scanHardwareAndSystemHints(context: CleanScanContext) -> [RawCleanRecord] {
@@ -61,7 +74,7 @@ private final class AppScan {
 
     func entries(_ path: String) -> [DarwinDirEntry] {
         guard !Task.isCancelled, directory(path) else { return [] }
-        return c.listingCache.entries(in: path)
+        return c.entries(path)
     }
 
     func emit(_ path: String, _ owner: String? = nil, in group: String? = nil) {
@@ -184,7 +197,7 @@ private final class AppScan {
         add((figma + ["logs"]).map { support + "mihomo-party/" + $0 + "/*" },
             running(["mihomo-party"]) ? "mihomo-party" : nil)
         func matches(_ pattern: String) -> Bool {
-            c.processes.entries.contains { $0.arguments.range(of: pattern, options: .regularExpression) != nil ||
+            !c.processes.complete || c.processes.entries.contains { $0.arguments.range(of: pattern, options: .regularExpression) != nil ||
                 $0.executablePath.range(of: pattern, options: .regularExpression) != nil }
         }
         let adobe = matches(#"^/Applications/Adobe [^/]+(/Adobe [^/]+)?[.]app/Contents/MacOS/"#)
@@ -394,6 +407,7 @@ private final class AppScan {
     enum Lock { case idle, busy, unknown }
 
     func lock(_ path: String) -> Lock {
+        guard c.processes.complete else { return .unknown }
         let link = path + "/SingletonLock"
         var st = stat()
         if lstat(link, &st) == 0 && st.st_mode & S_IFMT == S_IFLNK {
@@ -472,22 +486,64 @@ private final class AppScan {
     }
 
     func probe(_ executable: String, _ args: [String], seconds: Double = 2) -> String? {
-        CleanDisk.run(executable, args, until: CleanDisk.now + seconds, home: c.home)
+        if executable == "/usr/bin/mdfind" {
+            return c.spotlight(args, seconds: seconds).map { String(decoding: $0, as: UTF8.self) }
+        }
+        return CleanDisk.run(executable, args, until: CleanDisk.now + seconds, home: c.home)
             .map { String(decoding: $0, as: UTF8.self) }
     }
 
-    var spotlight = [String: Bool]()
-    func absent(_ id: String) -> Bool {
-        guard !c.installedBundleIDs.contains(id), !c.isProcessRunning(substring: id) else { return false }
-        guard id.range(of: #"^[A-Za-z0-9][-A-Za-z0-9]*(\.[A-Za-z0-9][-A-Za-z0-9]*)+$"#,
-                       options: .regularExpression) != nil else { return true }
-        if let cached = spotlight[id] { return cached }
-        let missing = probe("/usr/bin/mdfind", ["kMDItemCFBundleIdentifier == '\(id)'"], seconds: 5) == ""
-        spotlight[id] = missing
-        return missing
+    private final class LookupResults: @unchecked Sendable {
+        private let lock = NSLock()
+        private var missing = Set<String>()
+        func add(_ id: String) { _ = lock.withLock { missing.insert(id) } }
+        func contains(_ id: String) -> Bool { lock.withLock { missing.contains(id) } }
     }
 
-    // A failed listing and an empty directory look identical in the listing cache.
+    // A failed lookup proves nothing, so the app counts as installed.
+    func absent(_ id: String, lookup: (String) -> Data?) -> Bool {
+        guard !c.installedBundleIDs.contains(id), !c.isProcessRunning(substring: id) else { return false }
+        guard let output = lookup(id) else {
+            c.issues.insert(.appInventory)
+            return false
+        }
+        return output.isEmpty
+    }
+
+    func resolve(_ candidates: [(path: String, id: String)], lookup: @Sendable (String) -> Data?) {
+        let results = LookupResults()
+        var ids = Set<String>()
+        for (_, id) in candidates where !c.installedBundleIDs.contains(id) && !c.isProcessRunning(substring: id) {
+            if id.range(of: #"^[A-Za-z0-9][-A-Za-z0-9]*(\.[A-Za-z0-9][-A-Za-z0-9]*)+$"#,
+                        options: .regularExpression) == nil {
+                results.add(id)
+            } else {
+                ids.insert(id)
+            }
+        }
+        let queries = Array(ids)
+        let workers = min(4, queries.count)
+        let issues = c.issues
+        DispatchQueue.concurrentPerform(iterations: workers) { worker in
+            for i in stride(from: worker, to: queries.count, by: workers) {
+                guard !Task.isCancelled else { return }
+                guard let output = lookup(queries[i]) else {
+                    issues.insert(.appInventory)
+                    continue
+                }
+                if output.isEmpty { results.add(queries[i]) }
+            }
+        }
+        for (path, id) in candidates where results.contains(id) {
+            guard let size = FastDiskKit.physicalSizeKB(at: path) else {
+                c.unreadable(path, error: errno)
+                continue
+            }
+            if size > 0, let row = c.makeCandidateRecord(path: path, section: section, sizeKB: size),
+               seen.insert(path).inserted { records.append(row) }
+        }
+    }
+
     // The age proof needs a complete walk, including hidden files and the root.
     var ageBudget: Double = 60
     func stale(_ path: String, days: Int64) -> Bool {
@@ -497,17 +553,25 @@ private final class AppScan {
         var pending = [path]
         while let p = pending.popLast() {
             var st = stat()
-            guard !Task.isCancelled, CleanDisk.now < deadline, lstat(p, &st) == 0,
-                  now - Int64(st.st_mtimespec.tv_sec) >= days * 86400 else { return false }
+            guard !Task.isCancelled else { return false }
+            guard CleanDisk.now < deadline else {
+                c.issues.insert(.unreadable)
+                return false
+            }
+            guard lstat(p, &st) == 0, now - Int64(st.st_mtimespec.tv_sec) >= days * 86400 else { return false }
             if st.st_mode & S_IFMT == S_IFDIR {
-                guard access(p, X_OK) == 0, let names = CleanDisk.names(p, until: deadline) else { return false }
+                guard access(p, X_OK) == 0, let names = CleanDisk.names(p, until: deadline) else {
+                    c.unreadable(p, error: errno)
+                    return false
+                }
                 pending += names.map { p + "/" + $0 }
             }
         }
         return true
     }
 
-    func leftovers() {
+    func leftovers(days: Int64?, lookup: @Sendable (String) -> Data?) {
+        var candidates = [(String, String)]()
         let forbidden = ["1password", "keychain", "bitwarden", "lastpass", "keepass", "dashlane", "enpass",
                          "ssh", "gpg", "gnupg"]
         let system = ["loginwindow", "dock", "systempreferences", "systemsettings", "settings",
@@ -515,7 +579,7 @@ private final class AppScan {
         if access(c.home + "/Library/Caches", R_OK | X_OK) == 0 {
             if !running(["Claude"]) {
                 for path in paths(support + "Claude/vm_bundles/*.bundle") where directory(path) {
-                    if stale(path, days: 7), absent("com.anthropic.claudefordesktop") { emit(path) }
+                    if stale(path, days: 7) { candidates.append((path, "com.anthropic.claudefordesktop")) }
                 }
             }
             // apps.sh resource_types intentionally excludes web stores and cookies.
@@ -532,13 +596,16 @@ private final class AppScan {
                               !forbidden.contains(where: { lower.contains($0) }), !c.isCriticalSystemComponent(id),
                               !c.shouldProtectData(id), !c.whitelist.protects(path), !c.shouldProtectPath(path),
                               !c.installedBundleIDs.contains(id), !c.isProcessRunning(exactCommand: String(id.split(separator: ".").last ?? "")),
-                              stale(path, days: 30), absent(id) else { continue }
-                        emit(path)
+                              let days, days >= 0, days <= Int64.max / 86400, stale(path, days: days) else { continue }
+                        candidates.append((path, id))
                     }
                 }
             }
+        } else {
+            c.unreadable(c.home + "/Library/Caches", error: errno)
         }
-        services()
+        resolve(candidates, lookup: lookup)
+        services(lookup: lookup)
         let locations = ["/Applications", c.home + "/Applications", "/Applications/Setapp",
                          c.home + "/" + support + "Setapp/Applications"]
         guard !locations.contains(where: { access($0 + "/CleanMyMac X.app", F_OK) == 0 }) else { return }
@@ -546,14 +613,14 @@ private final class AppScan {
         for pattern in ["com.macpaw.CleanMyMac*", "*.com.macpaw.CleanMyMac*"] {
             for path in paths("Library/Containers/" + pattern) where directory(path) {
                 guard CleanDisk.local(path + "/" + metadata, S_IFREG) != nil,
-                      CleanDisk.names(path, until: CleanDisk.now + 2) == [metadata],
-                      absent((path as NSString).lastPathComponent) else { continue }
+                      CleanDisk.names(path, until: CleanDisk.now + 2) == [metadata] else { continue }
+                guard absent((path as NSString).lastPathComponent, lookup: lookup) else { continue }
                 emit(path)
             }
         }
     }
 
-    func services() {
+    func services(lookup: (String) -> Data?) {
         let env = ProcessInfo.processInfo.environment
         guard env["SYSTEM_CLEAN"] != "false", env["MOLE_TEST_MODE"] != "1", env["MOLE_TEST_NO_AUTH"] != "1",
               !c.installedBundleIDs.isEmpty, probe("/usr/bin/sudo", ["-n", "/usr/bin/true"]) != nil else { return }
@@ -599,7 +666,7 @@ private final class AppScan {
             let identity = (id + "\n" + file).lowercased()
             if id.hasPrefix("com.apple.") || vendors.contains(where: { identity.contains($0) }) { return true }
             for (pattern, locations) in exceptions where fnmatch(pattern, id, 0) == 0 {
-                if locations.isEmpty || !absent(id) { return true }
+                if locations.isEmpty || !absent(id, lookup: lookup) { return true }
                 for path in locations {
                     if access(path, F_OK) == 0 || directory(c.home + path) { return true }
                     if path.hasPrefix("/Applications/") && directory("/Applications/Setapp/" + (path as NSString).lastPathComponent) { return true }

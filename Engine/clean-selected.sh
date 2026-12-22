@@ -257,6 +257,8 @@ export HOMEBREW_NO_AUTO_UPDATE=1
 
 # shellcheck source=../Vendor/Mole/bin/clean.sh
 if [[ "$MODE" == "system" ]]; then
+    mole_root="$MOLE_ROOT"
+    source "$ENGINE_DIR/privileged.sh"
     _jing_mole_bin_dir="$MOLE_ROOT/bin"
     _jing_mole_src_body="$(/usr/bin/awk '
         NR <= 15 && $0 == "if [[ \"$EUID\" -eq 0 ]]; then" { skip_euid = 1; next }
@@ -270,6 +272,7 @@ if [[ "$MODE" == "system" ]]; then
     ' "$MOLE_ROOT/bin/clean.sh")"
     eval "$_jing_mole_src_body"
     unset _jing_mole_src_body _jing_mole_bin_dir
+    jing_privileged_overrides
     SYSTEM_CLEAN=true
     DRY_RUN=false
     export MOLE_DRY_RUN=0
@@ -312,8 +315,7 @@ log_operation() {
         _JING_LAST_LOG_ACTION="${2:-}"
         _JING_LAST_LOG_DETAIL="${4:-}"
         if [[ "${2:-}" == "REMOVED" ]]; then
-            _JING_CONFIRMED_ACTION="REMOVED"
-            _JING_CONFIRMED_PATH="$3"
+            _JING_CONFIRMED_ACTION="REMOVED" _JING_CONFIRMED_PATH="$3"
         fi
     fi
     _jing_orig_log_operation "$@"
@@ -481,8 +483,80 @@ GUARD_META_FILE=""
 PURGE_META_FILE=""
 INSTALLER_META_FILE=""
 BLOCKED_RUNNING_FILE=""
+# Only rule out impossible bridge matches. A normal ledger hit alone is
+# insufficient: review rows win inode dedup, and a child can veto its parent.
+# Check at most one level, bounded per directory. Unknowns take both scans.
+_cs_bridge_needs() {
+    printf '%s\0' "${req_norm_paths[@]}" | /usr/bin/perl -e '
+        use strict;
+        use warnings;
+        my %purge = map { lc($_) => 1 } @ARGV;
+        my ($projects, $installers) = (0, 0);
+        sub uncertain { print "11"; exit 0 }
+        sub inspect_path {
+            my ($path, $child) = @_;
+            my @st = lstat $path or uncertain();
+            # Mole follows symlinks for identity. A different hardlink name
+            # can also win priority even when this name has no extension.
+            uncertain() if -l _;
+            if (-f _) {
+                # Vendor/Mole/bin/installer.sh handle_candidate_file.
+                $installers = 1 if $st[3] > 1 || $path =~ /\.(?:dmg|m?pkg|iso|xip|zip)\z/i;
+                return;
+            }
+            uncertain() if !-d _ || $child;
+            # Purge emits target dirs, SwiftPM outputs, Lake build dirs
+            # and relocated Xcode dirs (which require a Build subdir).
+            my ($name) = $path =~ m{([^/]+)\z};
+            $projects = 1 if $purge{lc $name};
+            opendir my $dh, $path or uncertain();
+            my $remaining = 128;
+            while (1) {
+                $! = 0;
+                my $entry = readdir $dh;
+                uncertain() if !defined($entry) && $!;
+                last unless defined $entry;
+                next if $entry eq "." || $entry eq "..";
+                uncertain() unless $remaining--;
+                inspect_path("$path/$entry", 1);
+            }
+            closedir $dh or uncertain();
+        }
+        local $/ = "\0";
+        while (defined(my $path = <STDIN>)) {
+            chomp $path or uncertain();
+            inspect_path($path, 0);
+        }
+        print "$projects$installers";
+    ' "${MOLE_PURGE_TARGETS[@]}" "${MOLE_SWIFTPM_BUILD_OUTPUT_DIRS[@]}"
+}
+
+_CS_DELETING=0
+_cs_emit_receipts() {
+    local i path status reason
+    for ((i=0; i<_req_total; i++)); do
+        path="${req_norm_paths[$i]}"
+        status="${req_statuses[$i]}"
+        reason="${req_reasons[$i]}"
+        if [[ -z "$status" || -z "$reason" ]]; then
+            status=failed reason=interrupted
+            if [[ "$_JING_CONFIRMED_ACTION" == REMOVED && "$_JING_CONFIRMED_PATH" == "$path" &&
+                ! -e "$path" && ! -L "$path" ]]; then
+                status=deleted reason=ok
+            fi
+        fi
+        printf '%s\0%s\0%s\0' "${req_paths[$i]}" "$status" "$reason" >&3
+    done
+}
+
 _cs_on_exit() {
     local exit_rc=$?
+    trap '' INT TERM HUP
+    set +eu
+    if [[ $_CS_DELETING == 1 ]]; then
+        _cs_emit_receipts
+        exit_rc=0
+    fi
     if [[ ${_CS_SESSION_OPEN:-0} -eq 1 ]]; then
         _CS_SESSION_OPEN=0
         log_operation_session_end "clean" "${files_cleaned:-0}" "${total_size_cleaned:-0}" 2> /dev/null || true
@@ -497,10 +571,9 @@ _cs_on_exit() {
     for extra in "$PURGE_META_FILE" "$INSTALLER_META_FILE" "$BLOCKED_RUNNING_FILE"; do
         [[ -z "$extra" ]] || rm -f -- "$extra" || true
     done
-    if declare -F cleanup_temp_files > /dev/null 2>&1; then
-        cleanup_temp_files 2> /dev/null || true
-    fi
-    return "$exit_rc"
+    # Preserve bin/clean.sh spinner, prefetch, temp and sudo cleanup.
+    cleanup EXIT "$exit_rc" 2> /dev/null || true
+    exit "$exit_rc"
 }
 trap '_cs_on_exit' EXIT
 
@@ -554,6 +627,9 @@ preview_rc=0
             start_section "User essentials"
             _p_rc=0
             clean_user_essentials || _p_rc=$?
+            if [[ $_p_rc -eq 0 && ${MOLE_CLEAN_CANCEL_STATUS:-0} -eq 0 ]]; then
+                clean_finder_metadata || _p_rc=$?
+            fi
             end_section
             [[ $_p_rc -eq 0 && ${MOLE_CLEAN_CANCEL_STATUS:-0} -eq 0 ]] || exit 1
             ;;
@@ -563,12 +639,21 @@ preview_rc=0
             _p_rc=0
             perform_cleanup || _p_rc=$?
             [[ $_p_rc -eq 0 ]] || exit "$_p_rc"
-            source "$ENGINE_DIR/purge-bridge.sh" || exit 1
-            jing_source_mole_purge_lib "$MOLE_ROOT" || exit 1
-            jing_emit_purge_targets_to_ledger "$PURGE_META_FILE" || exit 1
-            source "$ENGINE_DIR/installer-bridge.sh" || exit 1
-            jing_emit_installer_targets_to_ledger "$INSTALLER_META_FILE" || exit "$?"
-            jing_prioritize_review_sections_in_ledger || exit "$?"
+            _needs=$(_cs_bridge_needs) || _needs=11
+            [[ $_needs == [01][01] ]] || _needs=11
+            if [[ $_needs == 1? ]]; then
+                source "$ENGINE_DIR/purge-bridge.sh" || exit 1
+                jing_source_mole_purge_lib "$MOLE_ROOT" || exit 1
+                jing_emit_purge_targets_to_ledger "$PURGE_META_FILE" || exit 1
+            fi
+            if [[ $_needs != 00 ]]; then
+                # The shared priority pass lives in installer-bridge.sh.
+                source "$ENGINE_DIR/installer-bridge.sh" || exit 1
+                if [[ $_needs == ?1 ]]; then
+                    jing_emit_installer_targets_to_ledger "$INSTALLER_META_FILE" || exit "$?"
+                fi
+                jing_prioritize_review_sections_in_ledger || exit "$?"
+            fi
             ;;
         system)
             start_section "System"
@@ -1013,7 +1098,7 @@ _CS_SINK_GUARD_REASON=""
 _cs_singleton_guard() {
     local rc=0
     _user_cache_root_held_by_singleton "$1" || rc=$?
-    [[ $rc -lt 128 ]] || return "$rc"
+    if mole_rc_signal "$rc"; then return "$rc"; fi
     [[ $rc == 1 ]]
 }
 
@@ -1034,7 +1119,7 @@ _cs_final_sink_guard() {
         fi
         p_rc=0
         "$probe_fn" || p_rc=$?
-        if [[ $p_rc -ge 128 ]]; then
+        if mole_rc_signal "$p_rc"; then
             return "$p_rc"
         fi
         if [[ $p_rc -ne 1 ]]; then
@@ -1050,7 +1135,7 @@ _cs_final_sink_guard() {
         fi
         g_rc=0
         "$guard_fn" "$target" || g_rc=$?
-        if [[ $g_rc -ge 128 ]]; then
+        if mole_rc_signal "$g_rc"; then
             return "$g_rc"
         fi
         if [[ $g_rc -ne 0 ]]; then
@@ -1071,6 +1156,12 @@ _cs_final_sink_guard() {
     return 0
 }
 
+# EXIT is the sole writer, including normal completion. Before this point
+# upstream failures retain their nonzero status and produce no receipts.
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+_CS_DELETING=1
 _ord=0
 while [[ $_ord -lt $_exec_total ]]; do
     _idx="${exec_order[$_ord]}"
@@ -1088,16 +1179,12 @@ while [[ $_ord -lt $_exec_total ]]; do
     _lprobes="${ledger_probes[$_lidx]}"
     _lguards="${ledger_guards[$_lidx]}"
 
-    # Selected descendant confirmed removed along with its deleted parent directory.
-    if [[ ${#deleted_norm_paths[@]} -gt 0 ]] && _cs_is_covered_by_deleted_ancestor "$_norm_path"; then
-        if [[ ! -e "$_norm_path" && ! -L "$_norm_path" ]]; then
-            req_statuses[$_idx]="deleted"
-            req_reasons[$_idx]="covered"
+    if [[ ! -e "$_norm_path" && ! -L "$_norm_path" ]]; then
+        # Selected descendant confirmed removed with its deleted parent.
+        if [[ ${#deleted_norm_paths[@]} -gt 0 ]] && _cs_is_covered_by_deleted_ancestor "$_norm_path"; then
+            req_statuses[$_idx]="deleted" req_reasons[$_idx]="covered"
             continue
         fi
-    fi
-
-    if [[ ! -e "$_norm_path" && ! -L "$_norm_path" ]]; then
         req_statuses[$_idx]="skipped"
         req_reasons[$_idx]="missing"
         log_operation "clean" "SKIPPED" "$_norm_path" "missing"
@@ -1125,7 +1212,7 @@ while [[ $_ord -lt $_exec_total ]]; do
     _live_stamp=""
     _live_rc=0
     _live_stamp="$(mole_deletion_identity "$_norm_path")" || _live_rc=$?
-    if [[ $_live_rc -ge 128 ]]; then
+    if mole_rc_signal "$_live_rc"; then
         exit "$_live_rc"
     fi
     if [[ $_live_rc -ne 0 || -z "$_live_stamp" ]]; then
@@ -1164,7 +1251,7 @@ while [[ $_ord -lt $_exec_total ]]; do
         _sim_udid="${_norm_path##*/}"
         _sim_state=0
         _simulator_cleanup_process_state || _sim_state=$?
-        if [[ $_sim_state -ge 128 ]]; then
+        if mole_rc_signal "$_sim_state"; then
             exit "$_sim_state"
         fi
         if [[ $_sim_state -ne 1 ]]; then
@@ -1176,7 +1263,7 @@ while [[ $_ord -lt $_exec_total ]]; do
         if [[ "${_MOLE_SIMCTL_RESOLUTION_STATUS:-}" != "ready" ]]; then
             _sim_res_rc=0
             _resolve_simctl_developer_dir || _sim_res_rc=$?
-            if [[ $_sim_res_rc -ge 128 ]]; then
+            if mole_rc_signal "$_sim_res_rc"; then
                 exit "$_sim_res_rc"
             fi
             if [[ $_sim_res_rc -ne 0 || "${_MOLE_SIMCTL_RESOLUTION_STATUS:-}" != "ready" ]]; then
@@ -1189,7 +1276,7 @@ while [[ $_ord -lt $_exec_total ]]; do
         _sim_list_out=""
         _sim_list_rc=0
         _sim_list_out="$(_run_simctl "$MOLE_TIMEOUT_PKG_LIST_SEC" list devices unavailable 2> /dev/null)" || _sim_list_rc=$?
-        if [[ $_sim_list_rc -ge 128 ]]; then
+        if mole_rc_signal "$_sim_list_rc"; then
             exit "$_sim_list_rc"
         elif [[ $_sim_list_rc -eq 124 ]]; then
             req_statuses[$_idx]="failed"
@@ -1219,13 +1306,14 @@ while [[ $_ord -lt $_exec_total ]]; do
         fi
         _sim_del_rc=0
         _run_simctl "$MOLE_TIMEOUT_PKG_CLEANUP_SEC" delete "$_sim_udid" > /dev/null 2>&1 || _sim_del_rc=$?
-        if [[ $_sim_del_rc -ge 128 ]]; then
+        if mole_rc_signal "$_sim_del_rc"; then
             exit "$_sim_del_rc"
         elif [[ $_sim_del_rc -eq 124 ]]; then
             req_statuses[$_idx]="failed"
             req_reasons[$_idx]="timeout"
             log_operation "clean" "FAILED" "$_norm_path" "simctl delete timed out"
         elif [[ $_sim_del_rc -eq 0 && ! -e "$_norm_path" && ! -L "$_norm_path" ]]; then
+            _JING_CONFIRMED_ACTION=REMOVED _JING_CONFIRMED_PATH="$_norm_path"
             log_operation "clean" "REMOVED" "$_norm_path" "simctl delete $_sim_udid"
             req_statuses[$_idx]="deleted"
             req_reasons[$_idx]="ok"
@@ -1252,7 +1340,7 @@ while [[ $_ord -lt $_exec_total ]]; do
     if [[ -L "$_norm_path" && (-n "$_CS_ACTIVE_PROCESS_PROBES" || -n "$_CS_ACTIVE_FINAL_GUARDS") ]]; then
         _link_guard_rc=0
         _cs_final_sink_guard "$_norm_path" || _link_guard_rc=$?
-        if [[ $_link_guard_rc -ge 128 ]]; then
+        if mole_rc_signal "$_link_guard_rc"; then
             exit "$_link_guard_rc"
         fi
         if [[ $_link_guard_rc -ne 0 ]]; then
@@ -1287,14 +1375,21 @@ while [[ $_ord -lt $_exec_total ]]; do
     _CS_ACTIVE_FINAL_GUARDS=""
     _CS_ACTIVE_EXPECTED_SIZE=""
 
-    if [[ $_del_rc -ge 128 ]]; then
+    if mole_rc_signal "${MOLE_CLEAN_CANCEL_STATUS:-0}"; then
+        exit "$MOLE_CLEAN_CANCEL_STATUS"
+    fi
+    if mole_rc_signal "$_del_rc"; then
         exit "$_del_rc"
     elif [[ $_del_rc -eq 124 ]]; then
+        # Mole keeps the first timeout and would refuse every later item.
+        MOLE_CLEAN_CANCEL_STATUS=0
         req_statuses[$_idx]="failed"
         req_reasons[$_idx]="timeout"
     elif [[ $_del_rc -eq 0 ]]; then
-        if [[ "$_JING_CONFIRMED_ACTION" == "REMOVED" && "$_JING_CONFIRMED_PATH" == "$_norm_path" &&
-            ! -e "$_norm_path" && ! -L "$_norm_path" ]]; then
+        if [[ -e "$_norm_path" || -L "$_norm_path" ]]; then
+            req_statuses[$_idx]="failed"
+            req_reasons[$_idx]="delete_failed"
+        elif [[ "$_JING_CONFIRMED_ACTION" == "REMOVED" && "$_JING_CONFIRMED_PATH" == "$_norm_path" ]]; then
             req_statuses[$_idx]="deleted"
             req_reasons[$_idx]="ok"
             deleted_norm_paths+=("$_norm_path")
@@ -1302,12 +1397,9 @@ while [[ $_ord -lt $_exec_total ]]; do
             if [[ "$_lkb" =~ ^[0-9]+$ ]]; then
                 total_size_cleaned=$((total_size_cleaned + _lkb))
             fi
-        elif [[ ! -e "$_norm_path" && ! -L "$_norm_path" ]]; then
+        else
             req_statuses[$_idx]="skipped"
             req_reasons[$_idx]="missing"
-        else
-            req_statuses[$_idx]="failed"
-            req_reasons[$_idx]="delete_failed"
         fi
     else
         if [[ ! -e "$_norm_path" && ! -L "$_norm_path" ]]; then
@@ -1347,7 +1439,7 @@ while [[ $_ord -lt $_exec_total ]]; do
             if declare -F _mole_should_refuse_live_user_cache_path > /dev/null 2>&1; then
                 _live_cache_rc=0
                 _mole_should_refuse_live_user_cache_path "$_norm_path" || _live_cache_rc=$?
-                if [[ $_live_cache_rc -ge 128 ]]; then
+                if mole_rc_signal "$_live_cache_rc"; then
                     exit "$_live_cache_rc"
                 fi
             fi
@@ -1373,16 +1465,6 @@ while [[ $_ord -lt $_exec_total ]]; do
             fi
         fi
     fi
-done
-
-log_operation_session_end "clean" "$files_cleaned" "$total_size_cleaned"
-_CS_SESSION_OPEN=0
-
-# Emit fixed 3-field NUL-terminated receipts on fd 3 in original stdin order.
-_emit=0
-while [[ $_emit -lt $_req_total ]]; do
-    printf '%s\0%s\0%s\0' "${req_paths[$_emit]}" "${req_statuses[$_emit]}" "${req_reasons[$_emit]}" >&3
-    _emit=$((_emit + 1))
 done
 
 exit 0

@@ -1,21 +1,53 @@
 # Jing
 
-优雅、略带禅意的 macOS 清理与卸载工具。图形端用 SwiftUI 和 AppKit，命令行入口为 `bin/jing`。两者通过 JingCore 和内置的 Mole 脚本扫描文件。
+English | [简体中文](README.zh-CN.md)
 
-需要 macOS 14+ 和支持 Swift 6 的开发工具。首次查询计划会本地编译 Swift 命令行程序。仓库已包含 [Mole CLI 的源代码子集](Vendor/README.md)，无需另装 mo。
+## What Jing does
 
-## 图形端
+Jing is a macOS disk cleanup and application uninstaller with a native SwiftUI and AppKit interface (`Jing.app`) and a command-line entry point (`bin/jing`).
 
-使用 XcodeGen 生成工程并打开 Jing.xcodeproj，选择 Jing scheme。构建时把 Engine 和 Vendor 作为资源目录完整复制到应用包。默认使用非沙盒方式运行，启用 Hardened Runtime，访达自动化权限仅用于废纸篓操作。
+In the app, Swift scanners in `JingCore` inspect caches, logs, developer artifacts, downloaded installers, orphaned application files, installed applications, uninstall remnants, and read-only large storage locations (system-level cache preview runs through an elevated script). Deletion and uninstallation are carried out by Bash scripts in `Engine/` that use a bundled source subset of Mole (`Vendor/Mole`). You do not need to install `mo` separately.
 
-- 清理页先扫描，展开分类调整选择或保护单项。只有低风险日志默认勾选。敏感位置和缺少处理规则的类别保留为只读。
-- 卸载页点击应用查看关联文件。取消选择应用本体可仅处理关联文件，个人资料需要单独复核。共享数据、需要管理员权限或专用卸载器的应用、Homebrew 管理的应用暂不自动处理。
-- 图形端执行前重新扫描并核对文件身份，只尝试移入废纸篓。结果逐项显示，已成功项目不重试。应用自身的路径保护保存在 Jing 的本地偏好中。卸载页可手动开启废纸篓监听。仅对开启后新移入的应用提供残留复核。选择关联资料并确认后才会尝试移入废纸篓，原应用留在废纸篓内。
-- 终端的交互式卸载流程拥有更广泛的操作范围，见下文。
+## Before you delete
 
-## 命令行预览
+- **Clean deletes permanently**: Confirming a cleanup on the Clean page permanently deletes selected files and directories (and deletes unavailable CoreSimulator devices through `xcrun simctl delete`). It does **not** use the Trash, and deleted items cannot be restored from the Trash.
+- **Uninstall uses the Trash, except Homebrew casks**: Uninstalling an app moves the selected `.app` bundle and associated files to `~/.Trash`. If an app is managed by a single-app Homebrew cask, Jing removes the app bundle by running `brew uninstall --cask <token>` (without `--zap`) followed by `brew autoremove`, while moving any selected associated files to the Trash. Casks that install multiple apps are not uninstalled through Homebrew; only the selected `.app` bundle is moved to the Trash.
+- **What is preselected on Clean**: Only rebuildable caches and logs are preselected. Expensive developer and package caches (such as Maven, Gradle, Conda, Cargo, Go, npm, Yarn, pnpm, Bun, CocoaPods, NuGet, JetBrains, Xcode DeviceSupport, and editor workspace storage), communication app caches (such as WeChat, WeCom, Feishu/Lark, DingTalk, QQ, Slack, Discord, Telegram, WhatsApp, Teams, and Zoom), downloaded installers (`.dmg`, `.pkg`, `.mpkg`, `.iso`, `.xip`, and installer `.zip` archives), project build output (`node_modules`, `.build`, `target`, `dist`, `venv`, and similar directories), orphaned app leftovers, and Trash contents are **not** preselected. Large manual-management locations (such as iOS backups, local iCloud Drive copies, virtual machines, local AI models, other user folders, and system-managed indexes) are shown as read-only guidance.
+- **What is preselected on Uninstall**: Only the app bundle (when doing a full uninstall), disposable caches and logs, and data matching the app's own bundle identifier (or its embedded extensions and helpers, excluding holdback locations such as browser profiles, group containers, and virtual machines) are preselected. Other personal data and system-level helpers must be selected manually by the user. When another copy of the same app or app family is installed, shared data is locked and kept.
+- **Fresh re-scan and identity checks (GUI)**: Before removing selections confirmed in the app, the selective execution scripts run a fresh dry-run scan and check live file identity (`device:inode:mtime`, plus byte size for regular files on Clean, bundle and `Info.plist` stamps for apps, and SHA-256 digests for `launchd` property lists and native messaging manifests) immediately before each deletion or Trash move. If a file changed, or if a selected parent directory contains an unselected, protected, or changed child, it is skipped. The interactive CLI commands (`bin/jing clean --apply` and `bin/jing uninstall --apply`) instead use `Engine/preview.sh` or Mole's own interactive flow.
+- **Interrupted operations (GUI)**: Once deletion or Trash moves start in the app, an interrupted operation still emits per-item receipts reporting what was completed before the interruption and marking unfinished items as `interrupted`.
+- **Shared files with Mole**: Jing shares `~/.config/mole/whitelist`, `~/.cache/mole`, and `~/Library/Logs/mole` (and reads `~/.config/mole/purge_paths` when present) with the Mole CLI. Adding or removing protected paths in Jing edits `~/.config/mole/whitelist` for both tools. Preview runs use temporary files and do not overwrite `~/.config/mole/clean-list.txt`.
 
-在仓库根目录执行。标准输出为 JSON，扫描进度和诊断走标准错误。应用路径应使用清单中的原始绝对路径。
+## Requirements
+
+- **Operating system**: macOS 14.0 or later.
+- **Architecture**: Prebuilt releases are for Apple Silicon (`arm64`) only.
+- **Languages**: Simplified Chinese and English, following the macOS system language, with English used for all other system languages.
+
+## Download and install
+
+No prebuilt release is available yet. When releases are published, signed and notarized Apple Silicon DMG packages will appear on [GitHub Releases](https://github.com/elijah7x/jing/releases). Until then, build Jing from source (see [Building from source](#building-from-source)).
+
+Place `Jing.app` in `/Applications` so permission checks and in-app updates work as expected.
+
+## Permissions
+
+Jing runs unsandboxed with Hardened Runtime enabled. You can review and grant macOS privacy permissions in **Settings → Permissions**:
+
+- **Full Disk Access**: Needed to scan protected application caches, sandbox containers, uninstall remnants, and `~/.Trash` (including automatic Trash monitoring for newly trashed apps).
+- **App Management**: Needed for macOS to allow moving or modifying application bundles in `/Applications`.
+- **Finder Automation**: Used when moving items to the Trash through Finder so "Put Back" metadata is preserved.
+
+Some items require an **administrator password**: scanning or cleaning system caches and logs (`System` data), removing applications from root-owned or non-writable folders, and trashing system-level launch agents, launch daemons, privileged helper tools, or package receipts. Jing requests elevation on demand through the standard macOS authentication prompt (`osascript` with administrator privileges) and does not install a persistent privileged helper or `sudoers` rule.
+
+## Using the app
+
+- **Clean**: Run a scan to inspect user caches, logs, developer artifacts, installers, orphaned leftovers, Trash contents, and read-only storage guidance. You can optionally run a system data scan (prompts for an administrator password). Expand any group to review individual paths, change checkboxes, or click the shield button to add or remove a path in `~/.config/mole/whitelist`. Paths held by a running app show the blocking app's name. Confirming deletion permanently removes the selected items and opens a per-item receipt (`deleted`, `skipped`, `failed`).
+- **Uninstall**: Choose an installed app to inspect its bundle and associated files, or switch to data-only mode to keep the `.app` bundle. If the target app is running, Jing can ask it to quit normally and, if processes remain running, force quit processes belonging to that app bundle before re-inspecting. Review preselected caches, logs, and identifier data, optionally select other personal data or system helpers, and confirm. When Full Disk Access is granted, Jing also monitors `~/.Trash` for newly trashed `.app` bundles (ignoring apps Jing itself moved) and lets you review and trash their remnants while leaving the original `.app` in the Trash.
+
+## Command line
+
+Run `bin/jing` from a source checkout as a normal user (it refuses to run as `root`). All read-only commands write JSON to standard output and send diagnostics to standard error; clean previews (`clean`, `clean --full`) and single-app uninstall preview (`uninstall "/Applications/Example.app"`) compile and run the `jing-plan` Swift target on first use, while `uninstall --list` and `history` use the bundled Mole scripts directly:
 
 ```sh
 bin/jing clean
@@ -25,35 +57,72 @@ bin/jing uninstall "/Applications/Example.app"
 bin/jing history --limit 10
 ```
 
-- 默认清理扫描用户缓存和日志。扩大范围会经过上游的浏览器、开发工具、应用残留等扫描步骤。它不主动提权。权限、运行状态、超时和上游规则会影响覆盖范围。没有发现项目不表示每个位置都能读取。
-- 卸载预览会识别应用、缓存、日志、设置、容器和其他关联项。系统级残留只展示。检测到同标识的其他副本，或不能确认副本状态时，会收窄到应用本体。
-- 结果包含按类别列出的项目、已知容量和未知大小数量。policy 表示建议，availability 表示当前处理条件。体积来自上游估算，移入废纸篓不等于释放空间。
+Interactive commands require a terminal (`TTY`); saved JSON plans cannot authorize file removal:
 
-## 执行前请核对
-
-以下命令需要交互式终端。每次都会重新发现并展示本次要处理的对象，JSON 预览文件不能授权写入。
-
-| 命令 | 实际行为 |
+| Command | Behavior |
 | --- | --- |
-| `bin/jing clean --apply` | 只接受本次扫描列出的用户缓存、日志及诊断报告编号。输入 TRASH 确认后逐个移入废纸篓，不能移动就保留。不会清空废纸篓。扩大扫描范围的其他项目目前只预览 |
-| `bin/jing clean --whitelist` | 打开上游的保护清单编辑器，保存会影响已安装的 Mole |
-| `bin/jing uninstall --apply` | 使用上游交互选择器。可在命令后追加一个或多个清单中的完整 .app 路径。默认保留个人资料，按 D 复核。回车执行，Esc 或 Q 取消 |
+| `bin/jing clean --apply` | Scans user caches, logs, and diagnostic reports (`~/Library/Caches`, `~/Library/Logs`, `~/Library/Logs/DiagnosticReports`), prompts for item numbers, and moves selected items to the Trash after you type `TRASH`. Unlike the GUI Clean page, this command uses the Trash and does not delete broader `--full` categories. |
+| `bin/jing clean --whitelist` | Opens the interactive Mole whitelist editor for `~/.config/mole/whitelist`. |
+| `bin/jing uninstall --apply ["/Applications/Example.app" ...]` | Runs the interactive Mole uninstaller (`--keep-data` by default; press `D` to review personal data, `Enter` to confirm, `Esc` or `Q` to cancel). Handles running apps, login items, Dock entries, LaunchServices, and Homebrew casks (`brew uninstall --cask` and `brew autoremove`). |
 
-卸载会按上游流程处理运行中的应用、登录项、服务、Dock 和 LaunchServices，可能终止应用或请求管理权限。Homebrew Cask 交由 brew uninstall 处理，上游还可能运行 brew autoremove。这些操作无法保证通过废纸篓撤销。先保存工作再确认。
+## Privacy, network and updates
 
-与命令行版共用 `~/.config/mole/whitelist`、`~/.cache/mole` 和 `~/Library/Logs/mole`。预览不删除候选文件，但可能更新扫描缓存和日志。Jing 的清理预览使用临时文件，保留原有 clean-list.txt。
+- **No telemetry**: Jing collects no analytics, usage telemetry, or crash reports, and requires no account.
+- **Update checks**: The only automatic network request goes to the GitHub Releases API (`https://api.github.com/repos/elijah7x/jing/releases/latest`) to check for new versions (8 seconds after launch and every 6 hours while running), using an ephemeral `URLSession` with cookies and URL caching disabled.
+- **User control**: Automatic update checks are on by default and can be turned off in **Settings → About → Update Preferences**.
+- **Manual installation**: Nothing is downloaded or installed without a click. When you click to update, Jing downloads the release DMG over HTTPS from GitHub hosts only, verifies file size, SHA-256 digest (when present in the release metadata), bundle identifier, newer version/build, Developer ID code signature, and Gatekeeper (`spctl`) status before replacing the app bundle and relaunching.
 
-## 后台验证
+## Known limits
+
+- Prebuilt releases and `scripts/release_notarize.sh` target Apple Silicon (`arm64`) only.
+- File identity checks (`device:inode:mtime` and regular-file size) verify the directory or file node itself; they cannot prove that every nested file inside a directory subtree remained unchanged if the top-level directory timestamp did not change.
+- Missing permissions, running processes, active SQLite databases or downloads, cloud-synced project directories, and scan timeouts narrow coverage. An empty result does not guarantee every location was readable.
+- Apps that require an official vendor uninstaller (such as endpoint security tools) or reside in restricted layouts under mutable parent directories are marked read-only and are not removed automatically.
+- Moving items to the Trash during Uninstall does not free disk space until you empty the Trash in Finder.
+
+## Removing Jing
+
+1. Quit Jing and move `/Applications/Jing.app` to the Trash.
+2. Optionally remove Jing's own preferences, caches, and state files:
+   - `~/Library/Preferences/com.elijah7x.Jing.plist`
+   - `~/Library/Caches/com.elijah7x.Jing`
+   - `~/Library/Application Support/Jing` (created only if an update swap error occurred)
+   - `~/Library/Saved Application State/com.elijah7x.Jing.savedState`
+3. `~/.config/mole/whitelist`, `~/.cache/mole`, and `~/Library/Logs/mole` are shared with the Mole CLI. Remove them only if you do not use `mo` or no longer want to keep shared whitelist rules, caches, and logs.
+
+## Relationship to Mole
+
+Jing includes a GPL-3.0 source subset of the [tw93/Mole](https://github.com/tw93/Mole) CLI in `Vendor/Mole` (pinned to the commit in [`Vendor/Mole/REVISION`](Vendor/Mole/REVISION); see [`Vendor/README.md`](Vendor/README.md)). Jing builds on Mole's cleaning, uninstall, and protection rules, and adds its own Swift scanners, selective execution and receipt scripts, privilege elevation wrapper, and native macOS interface. Not all scanning or classification rules come from the upstream Mole CLI.
+
+"Mole" and the Mole logo are trademarks of the Mole project (see [`Vendor/Mole/TRADEMARK.md`](Vendor/Mole/TRADEMARK.md)). Jing is an independent open-source project and is not affiliated with or endorsed by Mole.
+
+## Building from source
+
+- **Xcode 26** (with the macOS 26 SDK and Swift 6) is required to build `Jing.app`, because the window backdrop and permission companion compile against SwiftUI's `glassEffect` API (`#available(macOS 26.0, *)`) while targeting macOS 14.0 and later at runtime.
+- Open the committed `Jing.xcodeproj` directly in Xcode and build the `Jing` scheme. [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`xcodegen generate`) is only needed when regenerating the project after editing `project.yml`.
+- **Code signing**: Sign local builds with your own signing identity in Xcode (such as an Apple Development or Developer ID certificate). Without a stable signing identity, macOS privacy permissions (Full Disk Access, App Management, Finder Automation) may reset after each build. Administrator operations also require a signed `.app` bundle whose `codesign` code hash matches the running process (`Packages/JingCore/Sources/JingCore/PrivilegedAuth.swift`).
+
+## Tests
+
+Run the Swift package tests, shell syntax check, and isolated regression tests from the repository root:
 
 ```sh
 swift test --package-path Packages/JingCore
 swift build --package-path Packages/JingCore
+for file in bin/jing Engine/*.sh scripts/*.sh Tests/*.sh; do /bin/bash -n "$file" || exit 1; done
 python3 Tests/engine.py
-python3 Tests/selected.py
 python3 Tests/selection_regression.py
+python3 Tests/selected.py
+python3 Tests/clean_interrupt.py
+python3 Tests/uninstall_interrupt.py
 /bin/bash Tests/uninstall.sh
+/bin/bash Tests/privileged.sh
 ```
 
-集成测试自行创建临时 HOME 和模拟废纸篓。卸载执行测试隔离系统服务，不能代替真实授权、Homebrew 和系统扩展测试。
+All destructive integration tests create an isolated temporary `HOME` and mock Trash directory and disable elevation (`MOLE_TEST_NO_AUTH=1`), so they never modify your real home directory, installed apps, or Homebrew state. `Tests/privileged.sh` runs without `root` to verify that root entry points keep their files private and start only system tools.
 
-[架构与差距](docs/Architecture.md) · [GPL-3.0-only](LICENSE)
+## License
+
+Jing is licensed under [`GPL-3.0-only`](LICENSE). Bundled Mole CLI files in `Vendor/Mole` are licensed under [`GPL-3.0`](Vendor/Mole/LICENSE), subject to [`Vendor/Mole/TRADEMARK.md`](Vendor/Mole/TRADEMARK.md).
+
+See [`docs/Architecture.md`](docs/Architecture.md) for architecture details, [`CONTRIBUTING.md`](CONTRIBUTING.md) for contributor guidelines, and [`SECURITY.md`](SECURITY.md) for vulnerability reporting.

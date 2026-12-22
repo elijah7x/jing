@@ -52,11 +52,21 @@ enum CleanDisk {
 
     static func identity(_ s: stat) -> String { "inode:\(s.st_dev):\(s.st_ino)" }
 
+    struct Entry {
+        let name: String
+        /// False only when the directory itself says so. Spares an lstat per file on large trees.
+        let mayBeDirectory: Bool
+    }
+
     static func names(_ path: String, until deadline: TimeInterval) -> [String]? {
+        entries(path, until: deadline)?.map(\.name)
+    }
+
+    static func entries(_ path: String, until deadline: TimeInterval) -> [Entry]? {
         guard now < deadline, !Task.isCancelled, local(path, S_IFDIR) != nil,
               let dir = opendir(path) else { return nil }
         defer { closedir(dir) }
-        var names = [String]()
+        var names = [Entry]()
         while true {
             errno = 0
             guard let entry = readdir(dir) else { return errno == 0 ? names : nil }
@@ -65,8 +75,34 @@ enum CleanDisk {
             guard let name = withUnsafeBytes(of: &entry.pointee.d_name, {
                 String(bytes: $0.prefix(length), encoding: .utf8)
             }) else { return nil }
-            if name != ".", name != ".." { names.append(name) }
+            if name != ".", name != ".." {
+                let type = Int32(entry.pointee.d_type)
+                names.append(Entry(name: name, mayBeDirectory: type == DT_DIR || type == DT_UNKNOWN))
+            }
         }
+    }
+
+    static let hasDeveloperTools: Bool = {
+        guard let output = run("/usr/bin/xcode-select", ["-p"], until: now + 3),
+              let path = String(data: output, encoding: .utf8)?.trimmingCharacters(in: .newlines),
+              valid(path) else { return false }
+        var directory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &directory) && directory.boolValue
+    }()
+
+    // Vendor/Mole/lib/core/base.sh: _mole_lsof_stderr_has_error
+    static func acceptsLsofErrors(_ data: Data) -> Bool {
+        var skipping = false
+        for line in String(decoding: data, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false) {
+            if line.hasPrefix("lsof: WARNING: can't stat() "), line.contains(" file system ") {
+                skipping = true
+                continue
+            }
+            if skipping && (line.first == " " || line.first == "\t") { continue }
+            skipping = false
+            if !line.isEmpty { return false }
+        }
+        return true
     }
 
     // Drain even after the ZIP prefix is full. Info-ZIP may report corruption at EOF.
@@ -82,19 +118,61 @@ enum CleanDisk {
                                "LC_ALL": "C", "GIT_OPTIONAL_LOCKS": "0"]
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = pipe
-        process.standardError = strict ? pipe.fileHandleForWriting : FileHandle.nullDevice
-        let fd = pipe.fileHandleForReading.fileDescriptor
-        guard fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else { return nil }
+        let errors = strict ? Pipe() : nil
+        process.standardError = errors?.fileHandleForWriting ?? FileHandle.nullDevice
+        defer { withExtendedLifetime((pipe, errors)) {} }
+        let stdoutFD = pipe.fileHandleForReading.fileDescriptor
+        var descriptors = [pollfd(fd: stdoutFD, events: Int16(POLLIN), revents: 0)]
+        if let errors {
+            descriptors.append(pollfd(fd: errors.fileHandleForReading.fileDescriptor, events: Int16(POLLIN), revents: 0))
+        }
+        for entry in descriptors {
+            guard fcntl(entry.fd, F_SETFL, O_NONBLOCK) == 0 else { return nil }
+        }
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
         do { try process.run() } catch { return nil }
         try? pipe.fileHandleForWriting.close()
-        defer { if process.isRunning { kill(process.processIdentifier, SIGKILL) } }
-        var output = Data(), buffer = [UInt8](repeating: 0, count: 65536)
+        try? errors?.fileHandleForWriting.close()
+        defer {
+            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+            process.waitUntilExit()
+        }
+        var output = Data(), diagnostics = Data(), buffer = [UInt8](repeating: 0, count: 65536)
         var remaining = lines ?? Int.max
         while now < deadline && !Task.isCancelled {
-            let n = read(fd, &buffer, buffer.count)
-            if n > 0 {
-                if lines == nil {
-                    output.append(contentsOf: buffer.prefix(n))
+            // Bound cancellation latency even if the child produces no output.
+            let wait = max(0, min(0.1, deadline - now))
+            if descriptors.isEmpty {
+                if exited.wait(timeout: .now() + wait) == .timedOut { continue }
+                guard process.terminationStatus == 0,
+                      diagnostics.isEmpty || (executable == "/usr/sbin/lsof" && acceptsLsofErrors(diagnostics))
+                else { return nil }
+                return output
+            }
+            let count = nfds_t(descriptors.count)
+            if poll(&descriptors, count, Int32(ceil(wait * 1000))) < 0 {
+                if errno == EINTR { continue }
+                return nil
+            }
+            for index in descriptors.indices.reversed() where descriptors[index].revents != 0 {
+                let fd = descriptors[index].fd
+                let n = read(fd, &buffer, buffer.count)
+                if n < 0 {
+                    if errno == EAGAIN || errno == EINTR { continue }
+                    return nil
+                }
+                if n == 0 {
+                    descriptors.remove(at: index)
+                } else if fd != stdoutFD {
+                    diagnostics.append(contentsOf: buffer.prefix(n))
+                } else if lines == nil {
+                    if executable == "/usr/bin/git", arguments.contains("ls-files") {
+                        // Only emptiness matters for tracked paths. Drain without retaining the listing.
+                        if output.isEmpty { output.append(buffer[0]) }
+                    } else {
+                        output.append(contentsOf: buffer.prefix(n))
+                    }
                 } else if remaining > 0 {
                     for byte in buffer.prefix(n) {
                         output.append(byte)
@@ -102,13 +180,6 @@ enum CleanDisk {
                         if remaining == 0 { break }
                     }
                 }
-                if executable == "/usr/bin/git", !output.isEmpty { return nil }
-            } else if n == 0 && !process.isRunning {
-                return process.terminationStatus == 0 ? output : nil
-            } else if n < 0 && errno != EAGAIN && errno != EINTR {
-                return nil
-            } else {
-                usleep(1000)
             }
         }
         return nil
@@ -132,12 +203,53 @@ public struct PurgeScanner: Sendable {
     private let home: String
     private let whitelist: MoleWhitelistStore
     private let timeout: TimeInterval
+    typealias Snapshot = @Sendable (TimeInterval) -> (listing: Data, table: Data)?
+    private let snapshot: Snapshot
+
+    private final class Status: @unchecked Sendable {
+        private let lock = NSLock()
+        private var failed = false
+        private let hasFullDiskAccess: Bool
+        init(hasFullDiskAccess: Bool) { self.hasFullDiskAccess = hasFullDiskAccess }
+        var complete: Bool { lock.withLock { !failed } }
+        func fail() { lock.withLock { failed = true } }
+
+        func directory(_ path: String) -> Bool {
+            var info = stat()
+            guard lstat(path, &info) == 0 else {
+                if errno != ENOENT && errno != ENOTDIR { fail() }
+                return false
+            }
+            return info.st_flags & 0x40000000 == 0 && info.st_mode & S_IFMT == S_IFDIR
+        }
+
+        func names(_ path: String, until deadline: TimeInterval) -> [String]? {
+            entries(path, until: deadline)?.map(\.name)
+        }
+
+        func entries(_ path: String, until deadline: TimeInterval) -> [CleanDisk.Entry]? {
+            errno = 0
+            let result = CleanDisk.entries(path, until: deadline)
+            // Desktop, Documents and Downloads refuse access without Full Disk Access.
+            // The app already reports that permission on its own.
+            if result == nil, hasFullDiskAccess || errno != EPERM { fail() }
+            return result
+        }
+    }
 
     public init(home: String = NSHomeDirectory(), whitelist: MoleWhitelistStore = .shared,
                 timeoutSeconds: TimeInterval = 15.0) {
         self.home = home
         self.whitelist = whitelist
         self.timeout = timeoutSeconds
+        self.snapshot = Self.capture
+    }
+
+    init(home: String, snapshot: @escaping Snapshot) {
+        self.home = home
+        self.whitelist = .shared
+        self.timeout = 15
+        self.snapshot = snapshot
     }
 
     private static let defaults = ["www", "dev", "Projects", "GitHub", "Code", "Workspace",
@@ -176,7 +288,7 @@ public struct PurgeScanner: Sendable {
     }
 
     private func roots(_ custom: [String]?, _ rules: MoleWhitelist.Rules,
-                       _ context: CleanScanContext, _ deadline: TimeInterval) -> [Branch] {
+                       _ context: CleanScanContext, _ deadline: TimeInterval, status: Status) -> [Branch] {
         var roots = custom ?? Self.defaults.map { home + "/" + $0 }
         var probes = Set<String>()
         if custom == nil {
@@ -184,15 +296,15 @@ public struct PurgeScanner: Sendable {
             var s = stat()
             if lstat(config, &s) == 0 {
                 guard let file = config.physical, file.file,
-                      let text = try? String(contentsOfFile: file, encoding: .utf8) else { return [] }
+                      let text = try? String(contentsOfFile: file, encoding: .utf8) else { status.fail(); return [] }
                 for line in text.components(separatedBy: "\n") {
                     let p = line.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !p.isEmpty && !p.hasPrefix("#") {
                         roots.append(p.hasPrefix("~") ? home + p.dropFirst() : p)
                     }
                 }
-            } else if errno != ENOENT { return [] }
-            for name in CleanDisk.names(home, until: deadline) ?? [] {
+            } else if errno != ENOENT { status.fail(); return [] }
+            for name in status.names(home, until: deadline) ?? [] {
                 let lower = name.lowercased()
                 guard !name.hasPrefix("."), !Self.targets.contains(name), !Self.pruned.contains(name),
                       !["Movies", "Music", "Pictures", "Public"].contains(name),
@@ -206,8 +318,9 @@ public struct PurgeScanner: Sendable {
         for raw in Set(roots).union(probes) {
             var p = raw
             while p.hasSuffix("/") { p.removeLast() }
-            guard CleanDisk.valid(p), !excluded(p), p.directory, !rules.protects(p),
-                  let real = p.physical, CleanDisk.valid(real), !excluded(real), !rules.protects(real) else { continue }
+            guard CleanDisk.valid(p), !excluded(p), status.directory(p), !rules.protects(p) else { continue }
+            guard let real = p.physical else { status.fail(); continue }
+            guard CleanDisk.valid(real), !excluded(real), !rules.protects(real) else { continue }
             candidates[p] = real
         }
         var result = [String: Branch]()
@@ -230,10 +343,11 @@ public struct PurgeScanner: Sendable {
         return workspace.hasSuffix(".xcodeproj") || workspace.hasSuffix(".xcworkspace")
     }
 
-    private func walk(_ branch: Branch, until deadline: TimeInterval) -> [Branch] {
+    private func walk(_ branch: Branch, until deadline: TimeInterval, status: Status) -> [Branch] {
         var found = [Branch]()
         func visit(_ dir: String, _ depth: Int, probe: Bool) -> Bool {
-            guard !excluded(dir), let names = CleanDisk.names(dir, until: deadline) else { return false }
+            guard !excluded(dir), let entries = status.entries(dir, until: deadline) else { return false }
+            let names = entries.map(\.name)
             let project = names.contains { name in
                 Self.markers.contains(name) || [".csproj", ".fsproj", ".vbproj", ".sln"].contains {
                     name.lowercased().hasSuffix($0)
@@ -245,17 +359,19 @@ public struct PurgeScanner: Sendable {
                 return false
             }
             guard depth < (probe ? 2 : 6) else { return false }
-            for name in names {
+            for entry in entries {
                 if CleanDisk.now >= deadline || Task.isCancelled { break }
+                guard entry.mayBeDirectory else { continue }
+                let name = entry.name
                 let target = Self.targets.contains(name)
                 let p = dir + "/" + name
                 guard !Self.pruned.contains(name), target || !name.hasPrefix(".") || name == ".lake",
-                      CleanDisk.valid(p), p.directory else { continue }
+                      CleanDisk.valid(p), status.directory(p) else { continue }
                 if target {
                     if probe { return true }
                     let venv = ["venv", ".venv"].contains(name) && (p + "/pyvenv.cfg").file
                     if project || name == "node_modules" || venv || (name == "build" && dir.leaf == ".lake")
-                        || (name == "DerivedData" && relocated(p, CleanDisk.names(p, until: deadline) ?? [])) {
+                        || (name == "DerivedData" && relocated(p, status.names(p, until: deadline) ?? [])) {
                         found.append(Branch(path: p, depth: depth + 1))
                         continue
                     }
@@ -271,17 +387,21 @@ public struct PurgeScanner: Sendable {
         return found
     }
 
-    private func expand(_ path: String, until deadline: TimeInterval) -> [String] {
+    private func expand(_ path: String, until deadline: TimeInterval, status: Status) -> [String] {
         if path.leaf == ".build" || path.hasSuffix("/.build/index-build") {
             let packaged = ["checkouts", "repositories"].contains { child in
                 let p = path + "/" + child
                 var s = stat()
-                if lstat(p, &s) != 0 { return errno != ENOENT }
-                return CleanDisk.names(p, until: deadline)?.isEmpty != true
+                if lstat(p, &s) != 0 {
+                    if errno == ENOENT { return false }
+                    status.fail()
+                    return true
+                }
+                return status.names(p, until: deadline)?.isEmpty != true
             }
             if packaged {
                 return Self.outputs.map { path + "/" + $0 }.filter(\.directory)
-                    .flatMap { expand($0, until: deadline) }
+                    .flatMap { expand($0, until: deadline, status: status) }
             }
         }
         var result = [path]
@@ -341,7 +461,7 @@ public struct PurgeScanner: Sendable {
         let swiftProject: String?
     }
 
-    private func candidate(_ p: String, rules: MoleWhitelist.Rules, until deadline: TimeInterval) -> Candidate? {
+    private func candidate(_ p: String, rules: MoleWhitelist.Rules, until deadline: TimeInterval, status: Status) -> Candidate? {
         guard CleanDisk.valid(p), !excluded(p), !rules.protects(p),
               let info = CleanDisk.local(p, S_IFDIR), p.physical == p else { return nil }
         var marker: timespec?, swiftProject: String?
@@ -353,7 +473,7 @@ public struct PurgeScanner: Sendable {
             guard (p.parent + "/composer.json").file else { return nil }
         case "bin":
             guard (p + "/Debug").directory || (p + "/Release").directory,
-                  let names = CleanDisk.names(p.parent, until: deadline),
+                  let names = status.names(p.parent, until: deadline),
                   names.contains(where: { $0.hasSuffix(".csproj") || $0.hasSuffix(".fsproj") || $0.hasSuffix(".vbproj") })
             else { return nil }
         default:
@@ -366,22 +486,24 @@ public struct PurgeScanner: Sendable {
         return Candidate(path: p, identity: CleanDisk.identity(info), marker: marker, swiftProject: swiftProject)
     }
 
-    private func safe(_ item: Candidate, until deadline: TimeInterval) -> Bool {
+    private func safe(_ item: Candidate, until deadline: TimeInterval, status: Status) -> Bool {
+        defer { if CleanDisk.now >= deadline || Task.isCancelled { status.fail() } }
         let p = item.path
         for name in ["Cargo.toml", "go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "Package.swift", "pyproject.toml"] {
             var s = stat()
             if lstat(p + "/" + name, &s) == 0 {
                 if [S_IFREG, S_IFLNK].contains(s.st_mode & S_IFMT) { return false }
-            } else if errno != ENOENT { return false }
+            } else if errno != ENOENT { status.fail(); return false }
         }
         var stack = [(p, false)]
         while let (dir, cache) = stack.popLast() {
-            guard let names = CleanDisk.names(dir, until: deadline) else { return false }
+            guard let names = status.names(dir, until: deadline) else { return false }
             for name in names {
                 let path = dir + "/" + name
                 var s = stat()
-                guard CleanDisk.now < deadline, !Task.isCancelled, !name.hasSuffix("-keypair.json"),
-                      lstat(path, &s) == 0, s.st_flags & 0x40000000 == 0 else { return false }
+                guard CleanDisk.now < deadline, !Task.isCancelled, !name.hasSuffix("-keypair.json") else { return false }
+                guard lstat(path, &s) == 0 else { status.fail(); return false }
+                guard s.st_flags & 0x40000000 == 0 else { return false }
                 let kind = s.st_mode & S_IFMT
                 if name == ".git" && (kind != S_IFREG || s.st_size != 0) { return false }
                 if kind == S_IFDIR {
@@ -400,10 +522,13 @@ public struct PurgeScanner: Sendable {
             if lstat(prefix + ".git", &s) == 0 {
                 let args = ["-c", "core.fsmonitor=false", "--git-dir=" + prefix + ".git", "--work-tree=" + repo,
                             "-C", repo, "ls-files", "-z", "--", ":(top,literal,icase)" + String(p.dropFirst(prefix.count))]
-                guard CleanDisk.run("/usr/bin/git", args, until: deadline, home: home)?.isEmpty == true else { return false }
+                guard CleanDisk.hasDeveloperTools,
+                      let tracked = CleanDisk.run("/usr/bin/git", args, until: deadline, home: home)
+                else { status.fail(); return false }
+                guard tracked.isEmpty else { return false }
                 break
             }
-            guard errno == ENOENT else { return false }
+            guard errno == ENOENT else { status.fail(); return false }
             if repo == "/" { break }
             repo = repo.parent
         }
@@ -466,11 +591,16 @@ public struct PurgeScanner: Sendable {
 
     // Snapshot once as in _purge_open_listing. A recursive +D per target
     // would re-walk every dependency tree and miss project working directories.
-    private func activity(until deadline: TimeInterval) -> Activity? {
+    private static func capture(_ deadline: TimeInterval) -> (listing: Data, table: Data)? {
         guard let listing = CleanDisk.run("/usr/sbin/lsof", ["-nP", "-a", "-u", String(getuid()), "-Ffn"],
-                                          until: deadline, strict: true),
+                                          until: min(deadline, CleanDisk.now + 15), strict: true),
               let table = CleanDisk.run("/bin/ps", ["-axww", "-o", "pid=,ppid=,args="], until: deadline),
               !table.isEmpty else { return nil }
+        return (listing, table)
+    }
+
+    private func activity(until deadline: TimeInterval) -> Activity? {
+        guard let (listing, table) = snapshot(deadline) else { return nil }
         var result = Activity()
         var parents = [Int32: Int32](), commands = [Int32: String]()
         for line in String(decoding: table, as: UTF8.self).split(separator: "\n") {
@@ -493,18 +623,22 @@ public struct PurgeScanner: Sendable {
         }
         own.formUnion(descendants)
         result.commands = commands.filter { !own.contains($0.key) }.values.joined(separator: "\n")
-        var cwd = false, outside = false, sawCWD = false, warning = false
+        var cwd = false, outside = false, sawCWD = false, sawPID = false, sawFile = false
         for line in String(decoding: listing, as: UTF8.self).split(separator: "\n") {
-            if line.hasPrefix("lsof: WARNING: can't stat() "), line.contains(" file system ") { warning = true; continue }
-            if warning && line.first?.isWhitespace == true { continue }
-            warning = false
+            guard CleanDisk.now < deadline, !Task.isCancelled else { return nil }
             switch line.first {
             case "p":
                 guard let pid = Int32(line.dropFirst()) else { return nil }
+                sawPID = true
+                sawFile = false
                 outside = !own.contains(pid) && parents[pid] != nil
                 cwd = false
-            case "f": cwd = line == "fcwd"
+            case "f":
+                guard sawPID, line.count > 1 else { return nil }
+                sawFile = true
+                cwd = line == "fcwd"
             case "n":
+                guard sawFile else { return nil }
                 guard line.hasPrefix("n/") else { if cwd { return nil }; continue }
                 if cwd { sawCWD = true }
                 guard outside else { continue }
@@ -570,17 +704,33 @@ public struct PurgeScanner: Sendable {
 
     func scan(customRoots: [String]? = nil, context: CleanScanContext, rules: MoleWhitelist.Rules,
               deadline: TimeInterval? = nil) async -> [RawCleanRecord] {
-        let deadline = deadline ?? (CleanDisk.now + timeout)
+        await report(customRoots: customRoots, context: context, rules: rules,
+                     deadline: deadline ?? (CleanDisk.now + timeout)).records
+    }
+
+    func scanReport(context: CleanScanContext, rules: MoleWhitelist.Rules) async -> (records: [RawCleanRecord], complete: Bool) {
+        await report(customRoots: nil, context: context, rules: rules, deadline: CleanDisk.now + timeout)
+    }
+
+    private func report(customRoots: [String]?, context: CleanScanContext, rules: MoleWhitelist.Rules,
+                        deadline: TimeInterval) async -> (records: [RawCleanRecord], complete: Bool) {
+        let status = Status(hasFullDiskAccess: context.hasFullDiskAccess)
         let physicalHome = home.physical ?? home
-        var branches = FastDiskKit.withNoDatalessMaterialization { roots(customRoots, rules, context, deadline) }
+        var branches = FastDiskKit.withNoDatalessMaterialization {
+            roots(customRoots, rules, context, deadline, status: status)
+        }
+        guard !branches.isEmpty else {
+            return ([], status.complete && CleanDisk.now < deadline && !Task.isCancelled)
+        }
+        // Preview filter only. Engine/purge-bridge.sh checks activity again before deletion.
+        async let captured = FastDiskKit.withNoDatalessMaterialization { activity(until: deadline) }
         var records = [String: RawCleanRecord]()
-        var snapshot: Activity?
         var visited = Set<Branch>()
         while !branches.isEmpty && CleanDisk.now < deadline && !Task.isCancelled {
             let hits = await withTaskGroup(of: [Branch].self) { group in
                 for branch in branches where visited.insert(branch).inserted {
                     group.addTask {
-                        FastDiskKit.withNoDatalessMaterialization { walk(branch, until: deadline) }
+                        FastDiskKit.withNoDatalessMaterialization { walk(branch, until: deadline, status: status) }
                     }
                 }
                 var hits = Set<Branch>()
@@ -588,46 +738,52 @@ public struct PurgeScanner: Sendable {
                 return hits
             }
             let candidates = FastDiskKit.withNoDatalessMaterialization {
-                let paths = Set(hits.flatMap { expand($0.path, until: deadline) })
+                let paths = Set(hits.flatMap { expand($0.path, until: deadline, status: status) })
                 return paths.compactMap { path -> Candidate? in
                     guard CleanDisk.now < deadline, !Task.isCancelled, !context.shouldProtectPath(path) else { return nil }
                     if physicalHome != home, path.inside(physicalHome) {
                         let logical = home + path.dropFirst(physicalHome.count)
                         guard !rules.protects(logical), !context.shouldProtectPath(logical) else { return nil }
                     }
-                    return candidate(path, rules: rules, until: deadline)
+                    return candidate(path, rules: rules, until: deadline, status: status)
                 }
             }
-            let sizes = await FastDiskKit.batchPhysicalSizeKB(paths: candidates.map(\.path),
-                perPathTimeoutSeconds: min(5, deadline - CleanDisk.now))
-            let large = candidates.filter { sizes[$0.path, default: 0] >= 1024 }
-            if !large.isEmpty && snapshot == nil {
-                snapshot = FastDiskKit.withNoDatalessMaterialization { activity(until: min(deadline, CleanDisk.now + 3)) }
-                if snapshot == nil { return [] }
+            var measured = [String: Int64]()
+            // Recompute the remaining budget before scheduling each batch.
+            for start in stride(from: 0, to: candidates.count, by: 8) {
+                guard CleanDisk.now < deadline, !Task.isCancelled else { break }
+                let paths = candidates[start...].prefix(8).map(\.path)
+                let batch = await FastDiskKit.batchPhysicalSizeKB(paths: paths,
+                    perPathTimeoutSeconds: min(5, deadline - CleanDisk.now))
+                measured.merge(batch) { _, new in new }
             }
-            if let snapshot {
-                await withTaskGroup(of: RawCleanRecord?.self) { group in
-                    var active = 0
-                    for item in large {
-                        if active == 8 {
-                            if let next = await group.next(), let row = next { records[row.path] = row }
-                            active -= 1
-                        }
-                        if CleanDisk.now >= deadline || Task.isCancelled { break }
-                        active += 1
-                        group.addTask {
-                            FastDiskKit.withNoDatalessMaterialization {
-                                let end = min(deadline, CleanDisk.now + 3)
-                                guard !snapshot.protects(item, home: physicalHome), safe(item, until: end),
-                                      let kb = sizes[item.path] else { return nil }
-                                return RawCleanRecord(identity: item.identity, sizeKB: kb, sizeKnown: true,
-                                                      section: "Project purge", path: item.path)
-                            }
+            let sizes = measured
+            if sizes.count != candidates.count { status.fail() }
+            // The bridge applies its 1 MiB minimum only to known sizes.
+            let large = candidates.filter { (sizes[$0.path] ?? 1024) >= 1024 }
+            guard let snapshot = await captured else { return ([], false) }
+            await withTaskGroup(of: RawCleanRecord?.self) { group in
+                var active = 0
+                for item in large {
+                    if active == 8 {
+                        if let next = await group.next(), let row = next { records[row.path] = row }
+                        active -= 1
+                    }
+                    if CleanDisk.now >= deadline || Task.isCancelled { break }
+                    active += 1
+                    group.addTask {
+                        FastDiskKit.withNoDatalessMaterialization {
+                            let end = min(deadline, CleanDisk.now + 3)
+                            guard !snapshot.protects(item, home: physicalHome), safe(item, until: end, status: status)
+                            else { return nil }
+                            let kb = sizes[item.path]
+                            return RawCleanRecord(identity: item.identity, sizeKB: kb ?? 0, sizeKnown: kb != nil,
+                                                  section: "Project purge", path: item.path)
                         }
                     }
-                    for await row in group {
-                        if let row { records[row.path] = row }
-                    }
+                }
+                for await row in group {
+                    if let row { records[row.path] = row }
                 }
             }
             branches = hits.filter { hit in
@@ -635,7 +791,7 @@ public struct PurgeScanner: Sendable {
                     && (sizes[hit.path] ?? 1024) >= 1024
             }.map { $0 }
         }
-        return records.values.filter { row in
+        let rows = records.values.filter { row in
             var parent = row.path.parent
             while parent.count > 1 {
                 if records[parent] != nil { return false }
@@ -643,5 +799,6 @@ public struct PurgeScanner: Sendable {
             }
             return true
         }.sorted { $0.path < $1.path }
+        return (rows, status.complete && CleanDisk.now < deadline && !Task.isCancelled)
     }
 }

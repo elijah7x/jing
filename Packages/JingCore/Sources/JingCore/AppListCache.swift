@@ -79,6 +79,14 @@ public struct AppListCache: Codable, Sendable {
 public actor AppListCacheStore {
     public static let shared = AppListCacheStore()
     private let url: URL
+    private var sizes = [AppListStamp: Int64]()
+
+    private func rememberSizes(_ cache: AppListCache) {
+        sizes.removeAll(keepingCapacity: true)
+        for entry in cache.entries where entry.sizeKB > 0 { sizes[entry.stamp] = entry.sizeKB }
+    }
+
+    func sizeKB(for stamp: AppListStamp) -> Int64? { sizes[stamp] }
 
     public init(url: URL = FileManager.default.homeDirectoryForCurrentUser
         .appending(path: "Library/Caches/com.elijah7x.Jing/AppList/v1.json")) {
@@ -93,10 +101,12 @@ public actor AppListCacheStore {
               cache.languageSignature == expectedLanguageSignature,
               cache.entries.allSatisfy({ $0.app.path == $0.stamp.path && $0.app.bundleID == $0.stamp.bundleID })
         else { return nil }
+        rememberSizes(cache)
         return cache
     }
 
     public func save(_ cache: AppListCache) {
+        rememberSizes(cache)
         let directory = url.deletingLastPathComponent()
         let temporary = directory.appending(path: UUID().uuidString).path
         do {
@@ -115,5 +125,8 @@ public actor AppListCacheStore {
         }
     }
 
-    public func clear() { unlink(url.path) }
+    public func clear() {
+        sizes.removeAll()
+        unlink(url.path)
+    }
 }

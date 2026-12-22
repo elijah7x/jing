@@ -84,3 +84,132 @@ final class NativeCleanScannerTests: XCTestCase {
         XCTAssertEqual(plan.knownBytes, 40 * 1024)
     }
 }
+
+extension NativeCleanScannerTests {
+    private func fixture(_ home: String, ids: Set<String>? = [], complete: Bool = true) -> CleanScanContext {
+        CleanScanContext(home: home, whitelist: .empty, processes: .init(entries: [], complete: complete),
+                         installedBundleIDs: ids, listingCache: DarwinRootListingCache(), hasFullDiskAccess: true)
+    }
+
+    func testInventoryAndSpotlightFailuresKeepOrphans() throws {
+        let home = try temporaryHome()
+        let cache = home + "/Library/Caches/com.jingfixture.gone"
+        let vm = home + "/Library/Application Support/Claude/vm_bundles/test.bundle"
+        for path in [cache, vm] {
+            try write(path + "/data")
+            for entry in [path + "/data", path] {
+                try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -40 * 86400)],
+                                                       ofItemAtPath: entry)
+            }
+        }
+        let scanner = CleanAppsAndLeftoversScanner()
+        let unknown = fixture(home, ids: nil)
+        XCTAssertTrue(scanner.scanAppLeftovers(context: unknown, environment: [:]) { _ in
+            XCTFail("Incomplete inventory must skip Spotlight")
+            return Data()
+        }.isEmpty)
+        XCTAssertTrue(unknown.issues.values.contains(.appInventory))
+        let known = fixture(home)
+        XCTAssertTrue(scanner.scanAppLeftovers(context: known, environment: [:]) { _ in nil }.isEmpty)
+        XCTAssertTrue(known.issues.values.contains(.appInventory))
+        let rows = scanner.scanAppLeftovers(context: fixture(home), environment: [:]) { _ in Data() }
+        XCTAssertTrue(rows.contains { $0.path == cache })
+        XCTAssertTrue(rows.contains { $0.path == vm })
+    }
+
+    func testOrphanAgeAndZeroAllocation() throws {
+        let home = try temporaryHome()
+        let path = home + "/Library/Caches/com.jingfixture.orphan"
+        try write(path)
+        try write(path + ".empty", bytes: 0)
+        let scanner = CleanAppsAndLeftoversScanner()
+        XCTAssertTrue(scanner.scanAppLeftovers(context: fixture(home), environment: [:]) { _ in Data() }.isEmpty)
+        let rows = scanner.scanAppLeftovers(context: fixture(home), environment: ["MOLE_ORPHAN_AGE_DAYS": "0"]) { _ in Data() }
+        XCTAssertEqual(rows.map(\.path), [path])
+        XCTAssertGreaterThan(rows.first?.sizeKB ?? 0, 0)
+    }
+
+    func testUnknownProcessTableProtectsTargets() throws {
+        let home = try temporaryHome()
+        let context = fixture(home, complete: false)
+        XCTAssertTrue(context.issues.values.contains(.processState))
+        XCTAssertTrue(context.isProcessRunning(exactCommand: "Mail"))
+        XCTAssertTrue(context.isProcessRunning(substring: "/Claude.app/"))
+        XCTAssertTrue(context.processes.isAppRunning(appPath: home + "/Applications/Test.app"))
+        let path = home + "/Library/Caches/com.utmapp.UTM/file"
+        try write(path)
+        XCTAssertFalse(CleanAppsAndLeftoversScanner().scanVirtualization(context: context).contains { $0.path == path })
+    }
+
+    func testFlutterSiblingsAndNestedRepositories() async throws {
+        let home = try temporaryHome()
+        let project = home + "/Projects/sample"
+        let dart = project + "/.dart_tool"
+        let build = project + "/build"
+        try write(dart + "/data")
+        try write(build + "/output")
+        func paths() async -> Set<String> {
+            let rows = await CleanDeveloperScanner().scanDeveloperTools(context: fixture(home))
+            return Set(rows.map(\.path))
+        }
+        let initial = await paths()
+        XCTAssertTrue(initial.contains(build))
+        try write(build + "/vendor/.git/config")
+        let nested = await paths()
+        XCTAssertFalse(nested.contains(build))
+        XCTAssertTrue(nested.contains(dart))
+        try FileManager.default.removeItem(atPath: build + "/vendor")
+        try write(project + "/.git")
+        let unknown = await paths()
+        XCTAssertTrue(unknown.isDisjoint(with: [build, dart]))
+        guard CleanDisk.hasDeveloperTools else { return }
+        try FileManager.default.removeItem(atPath: project + "/.git")
+        for args in [["init", "-q"], ["add", "-f", ".dart_tool/data"]] {
+            _ = try XCTUnwrap(CleanDisk.run("/usr/bin/git", ["-C", project] + args,
+                                            until: CleanDisk.now + 5, home: home))
+        }
+        let tracked = await paths()
+        XCTAssertTrue(tracked.isDisjoint(with: [build, dart]))
+    }
+
+    func testProjectDepthAndTimeout() async throws {
+        let home = try temporaryHome()
+        let base = home + "/Projects/1/2/3/4/5/6/7/8"
+        try write(base + "/__pycache__/file.pyc")
+        try write(base + "/9/__pycache__/file.pyc")
+        let rows = await CleanDeveloperScanner().scanDeveloperTools(context: fixture(home))
+        XCTAssertTrue(rows.contains { $0.path == base + "/__pycache__" })
+        XCTAssertFalse(rows.contains { $0.path == base + "/9/__pycache__" })
+        let context = fixture(home)
+        _ = await CleanDeveloperScanner(projectTimeout: 0).scanDeveloperTools(context: context)
+        XCTAssertTrue(context.issues.values.contains(.unreadable))
+    }
+
+    func testFinderCapAndIncompleteTraversal() throws {
+        let home = try temporaryHome()
+        let whitelist = home + "/.config/mole/whitelist"
+        try write(whitelist)
+        try "# mole_whitelist_format=2\n".write(toFile: whitelist, atomically: true, encoding: .utf8)
+        for i in 0...500 { try write(home + "/dir\(i)/.DS_Store", bytes: 1) }
+        let scanner = CleanUserCachesScanner()
+        let rows = scanner.scanUserEssentials(context: fixture(home)).filter { $0.path.hasSuffix("/.DS_Store") }
+        XCTAssertEqual(rows.count, 500)
+        XCTAssertTrue(rows.allSatisfy { $0.sizeKB == 1 })
+        let denied = home + "/zzz"
+        try write(denied + "/.DS_Store")
+        guard geteuid() != 0 else { return }
+        XCTAssertEqual(chmod(denied, 0), 0)
+        defer { _ = chmod(denied, 0o700) }
+        let context = fixture(home)
+        XCTAssertFalse(scanner.scanUserEssentials(context: context).contains { $0.path.hasSuffix("/.DS_Store") })
+        XCTAssertTrue(context.issues.values.contains(.unreadable))
+    }
+
+    func testUnreadableWhitelistFailsClosed() async throws {
+        let home = try temporaryHome()
+        try write(home + "/.config/mole/whitelist/child")
+        let result = try await NativeCleanScanner(home: home).scan(full: false)
+        XCTAssertTrue(result.items.isEmpty)
+        XCTAssertEqual(result.issues, [.whitelist])
+    }
+}

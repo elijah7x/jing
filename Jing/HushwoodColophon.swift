@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 import SwiftUI
 
 // MARK: - macOS 14+ Pointer Style Helpers
@@ -220,6 +221,10 @@ private final class JingAnchoredPopoverCoordinator: NSObject, NSPopoverDelegate 
         }
 
         let (popover, host) = ensurePopover()
+        popover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            && !NSApp.isHidden
+            && window.isVisible
+            && window.occlusionState.contains(.visible)
         popover.appearance = window.effectiveAppearance
         appearanceObservation = window.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
             MainActor.assumeIsolated {
@@ -329,6 +334,12 @@ struct ColophonTotem: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.hushwoodPageVisible) private var isPageVisible
+    @Environment(\.hushwoodWindowVisible) private var isWindowVisible
+
+    private var animationsEnabled: Bool {
+        !reduceMotion && isPageVisible && isWindowVisible
+    }
 
     var body: some View {
         ZStack {
@@ -348,7 +359,8 @@ struct ColophonTotem: View {
                 .opacity(isHovering ? 1 : 0)
         }
         .frame(width: size, height: size)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: isHovering)
+        .observingHushwoodWindowVisibility()
+        .animation(animationsEnabled ? .easeInOut(duration: 0.22) : nil, value: isHovering)
         .accessibilityHidden(true)
     }
 }
@@ -360,11 +372,21 @@ struct JingHushwoodHeaderButton: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.hushwoodPageVisible) private var isPageVisible
+    @Environment(\.hushwoodWindowVisible) private var isWindowVisible
     @State private var isHovering = false
+
+    private var isSceneVisible: Bool {
+        isPageVisible && isWindowVisible
+    }
+
+    private var animationsEnabled: Bool {
+        !reduceMotion && isSceneVisible
+    }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
-        let foregroundOpacity: Double = isHovering ? 0.88 : 0.56
+        let foregroundOpacity: Double = isHovering ? 0.92 : 0.72
 
         Button(action: action) {
             HStack(spacing: 7) {
@@ -391,17 +413,27 @@ struct JingHushwoodHeaderButton: View {
                 }
             }
             .contentShape(shape)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isHovering)
+            .animation(animationsEnabled ? .easeOut(duration: 0.12) : nil, value: isHovering)
         }
         .buttonStyle(.plain)
         .fixedSize(horizontal: true, vertical: false)
+        .observingHushwoodWindowVisibility()
         .jingDefaultPointer()
         .onHover { hovering in
             guard isHovering != hovering else { return }
             isHovering = hovering
         }
+        .onChange(of: isSceneVisible) { _, visible in
+            if !visible, isHovering {
+                var tx = Transaction(animation: nil)
+                tx.disablesAnimations = true
+                withTransaction(tx) {
+                    isHovering = false
+                }
+            }
+        }
         .onDisappear { isHovering = false }
-        .accessibilityLabel(Text(verbatim: "hushwood"))
+        .accessibilityLabel("Hushwood 工作室")
     }
 }
 
@@ -410,11 +442,23 @@ struct JingHushwoodHeaderButton: View {
 /// Standalone, host-agnostic Hushwood studio page shared across all Hushwood apps.
 @MainActor
 struct HushwoodStudioPage: View {
+    var isPageVisible: Bool = true
+
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.hushwoodPageVisible) private var envPageVisible
+    @Environment(\.hushwoodWindowVisible) private var isWindowVisible
     @Environment(\.openURL) private var openURL
     @State private var isBrandHovering = false
     @State private var isContactPopoverPresented = false
+
+    private var isSceneVisible: Bool {
+        isPageVisible && envPageVisible && isWindowVisible
+    }
+
+    private var animationsEnabled: Bool {
+        isSceneVisible && !reduceMotion
+    }
 
     private static let websiteURL = URL(string: "https://hushwood.io/")!
     private static let emailAddress = "desk@hushwood.io"
@@ -433,7 +477,7 @@ struct HushwoodStudioPage: View {
         PeerTool(
             id: "tivano",
             name: "Tivano",
-            detail: "macOS 纯原生 ADE，让创造更舒心、更惬意",
+            detail: String(localized: "macOS 纯原生 ADE，让创造更舒心、更惬意"),
             url: URL(string: "https://hushwood.io/tivano/")!,
             monochromeAsset: "FamilyTotemTivano",
             colorAsset: "FamilyTotemTivanoColor"
@@ -441,7 +485,7 @@ struct HushwoodStudioPage: View {
         PeerTool(
             id: "beread",
             name: "BeRead",
-            detail: "AI 时代的阅读器，智能体创作，你专注阅读",
+            detail: String(localized: "AI 时代的阅读器，智能体创作，你专注阅读"),
             url: URL(string: "https://hushwood.io/beread/")!,
             monochromeAsset: "FamilyTotemBeRead",
             colorAsset: "FamilyTotemBeReadColor"
@@ -449,7 +493,7 @@ struct HushwoodStudioPage: View {
         PeerTool(
             id: "haustyle",
             name: "Haustyle",
-            detail: "沉淀与管理你的审美资产，让智能体懂你的设计理念",
+            detail: String(localized: "沉淀与管理你的审美资产，让智能体懂你的设计理念"),
             url: URL(string: "https://hushwood.io/haustyle/")!,
             monochromeAsset: "FamilyTotemHaustyle",
             colorAsset: "FamilyTotemHaustyleColor"
@@ -457,7 +501,7 @@ struct HushwoodStudioPage: View {
         PeerTool(
             id: "token-taken",
             name: "Token Taken",
-            detail: "风格化的 Token 看板，回顾和分享你的投入",
+            detail: String(localized: "风格化的 Token 看板，回顾和分享你的投入"),
             url: URL(string: "https://hushwood.io/token-taken/")!,
             monochromeAsset: "FamilyTotemTokenTaken",
             colorAsset: "FamilyTotemTokenTakenColor"
@@ -465,7 +509,7 @@ struct HushwoodStudioPage: View {
         PeerTool(
             id: "jing",
             name: "Jing",
-            detail: "优雅、略带禅意的 macOS 清理与卸载工具",
+            detail: String(localized: "优雅、略带禅意的 macOS 清理与卸载工具"),
             url: URL(string: "https://hushwood.io/jing/")!,
             monochromeAsset: "FamilyTotemJing",
             colorAsset: "FamilyTotemJingColor"
@@ -473,7 +517,7 @@ struct HushwoodStudioPage: View {
         PeerTool(
             id: "markode",
             name: "Markode",
-            detail: "随时截取灵感暂存，稍后传递给你的 ADE",
+            detail: String(localized: "随时截取灵感暂存，稍后传递给你的 ADE"),
             url: URL(string: "https://hushwood.io/markode/")!,
             monochromeAsset: "FamilyTotemMarkode",
             colorAsset: "FamilyTotemMarkodeColor"
@@ -481,7 +525,7 @@ struct HushwoodStudioPage: View {
         PeerTool(
             id: "turna",
             name: "Turna",
-            detail: "常驻菜单栏，多模型服务商轻巧切号",
+            detail: String(localized: "常驻菜单栏，多模型服务商轻巧切号"),
             url: URL(string: "https://hushwood.io/turna/")!,
             monochromeAsset: "FamilyTotemTurna",
             colorAsset: "FamilyTotemTurnaColor"
@@ -490,7 +534,7 @@ struct HushwoodStudioPage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HushwoodForestBackdrop()
+            HushwoodForestBackdrop(isPageVisible: isSceneVisible)
                 .frame(maxWidth: .infinity)
                 .frame(height: 104)
                 .padding(.horizontal, -12)
@@ -500,21 +544,21 @@ struct HushwoodStudioPage: View {
 
             Text("一间专注打磨小而美工具的开源工作室，愿让日常创作更简单、更惬意。")
                 .font(.system(size: 15, weight: .regular))
-                .foregroundStyle(JingTheme.inkPrimary(scheme).opacity(0.78))
+                .foregroundStyle(JingTheme.inkPrimary(scheme).opacity(0.82))
                 .lineSpacing(5)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 16)
 
             Text("开源作品")
                 .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(JingTheme.inkSecondary(scheme).opacity(0.72))
+                .foregroundStyle(JingTheme.inkSecondary(scheme))
                 .padding(.top, 28)
                 .padding(.bottom, 8)
                 .accessibilityAddTraits(.isHeader)
 
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(Self.peerTools) { tool in
-                    HushwoodPeerToolRow(tool: tool) {
+                    HushwoodPeerToolRow(tool: tool, animationsEnabled: animationsEnabled) {
                         openURL(tool.url)
                     }
                 }
@@ -522,6 +566,16 @@ struct HushwoodStudioPage: View {
             .padding(.horizontal, -10)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .observingHushwoodWindowVisibility()
+        .onChange(of: isSceneVisible) { _, visible in
+            if !visible, isBrandHovering {
+                var tx = Transaction(animation: nil)
+                tx.disablesAnimations = true
+                withTransaction(tx) {
+                    isBrandHovering = false
+                }
+            }
+        }
     }
 
     private var headerRow: some View {
@@ -546,7 +600,7 @@ struct HushwoodStudioPage: View {
                 }
                 .foregroundStyle(JingTheme.inkPrimary(scheme).opacity(isBrandHovering ? 1.0 : 0.90))
                 .contentShape(Rectangle())
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isBrandHovering)
+                .animation(animationsEnabled ? .easeOut(duration: 0.12) : nil, value: isBrandHovering)
             }
             .buttonStyle(.plain)
             .jingLinkPointer()
@@ -555,26 +609,31 @@ struct HushwoodStudioPage: View {
                 isBrandHovering = hovering
             }
             .help(Text(verbatim: "hushwood.io"))
-            .accessibilityLabel(Text(verbatim: "hushwood"))
+            .accessibilityLabel("访问 Hushwood 官网")
+            .accessibilityAddTraits(.isLink)
 
             Spacer(minLength: 12)
 
             HStack(spacing: 10) {
                 ColophonSketchPillButton(
-                    title: "访问官网",
+                    title: String(localized: "访问官网"),
                     iconAsset: "HushwoodCircleGo",
                     isActive: false,
-                    sketchVariant: 0
+                    isLink: true,
+                    sketchVariant: 0,
+                    animationsEnabled: animationsEnabled
                 ) {
                     openURL(Self.websiteURL)
                 }
                 .help(Text(verbatim: "hushwood.io"))
 
                 ColophonSketchPillButton(
-                    title: "联系作者",
+                    title: String(localized: "联系作者"),
                     iconAsset: "HushwoodCircleMail",
                     isActive: isContactPopoverPresented,
-                    sketchVariant: 1
+                    isLink: false,
+                    sketchVariant: 1,
+                    animationsEnabled: animationsEnabled
                 ) {
                     isContactPopoverPresented.toggle()
                 }
@@ -598,13 +657,17 @@ private struct ColophonSketchPillButton: View {
     let title: String
     let iconAsset: String
     let isActive: Bool
+    let isLink: Bool
     let sketchVariant: Int
+    let animationsEnabled: Bool
     let action: () -> Void
 
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.hushwoodPageVisible) private var isPageVisible
+    @Environment(\.hushwoodWindowVisible) private var isWindowVisible
     @State private var isHovering = false
 
+    private var isSceneVisible: Bool { isPageVisible && isWindowVisible }
     private var isHighlighted: Bool { isHovering || isActive }
 
     var body: some View {
@@ -614,7 +677,7 @@ private struct ColophonSketchPillButton: View {
                 Text(title)
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(JingTheme.inkPrimary(scheme).opacity(isHighlighted ? 0.96 : 0.82))
-                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
 
                 Image(iconAsset)
                     .renderingMode(.template)
@@ -638,7 +701,7 @@ private struct ColophonSketchPillButton: View {
                     .allowsHitTesting(false)
             }
             .contentShape(shape)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isHighlighted)
+            .animation(animationsEnabled ? .easeOut(duration: 0.12) : nil, value: isHighlighted)
         }
         .buttonStyle(.plain)
         .jingDefaultPointer()
@@ -646,6 +709,18 @@ private struct ColophonSketchPillButton: View {
             guard isHovering != hovering else { return }
             isHovering = hovering
         }
+        .onChange(of: isSceneVisible) { _, visible in
+            if !visible, isHovering {
+                var tx = Transaction(animation: nil)
+                tx.disablesAnimations = true
+                withTransaction(tx) {
+                    isHovering = false
+                }
+            }
+        }
+        .onDisappear { isHovering = false }
+        .accessibilityAddTraits(isActive ? .isSelected : [])
+        .accessibilityAddTraits(isLink ? .isLink : [])
     }
 }
 
@@ -790,18 +865,18 @@ private struct HushwoodContactPopover: View {
             }
 
             HStack(spacing: 8) {
-                JingCapsuleButton("写信", scale: .regular, prominent: true) {
+                JingCapsuleButton(String(localized: "写信"), scale: .regular, prominent: true) {
                     openURL(mailtoURL)
                     onDismiss()
                 }
 
-                JingCapsuleButton(didCopy ? "已复制" : "复制地址", scale: .regular) {
+                JingCapsuleButton(didCopy ? String(localized: "已复制") : String(localized: "复制地址"), scale: .regular) {
                     copyAddress()
                 }
             }
         }
         .padding(14)
-        .frame(width: 248, alignment: .leading)
+        .frame(minWidth: 248, alignment: .leading)
         .onDisappear {
             copyResetTask?.cancel()
             copyResetTask = nil
@@ -826,11 +901,15 @@ private struct HushwoodContactPopover: View {
 @MainActor
 private struct HushwoodPeerToolRow: View {
     let tool: HushwoodStudioPage.PeerTool
+    let animationsEnabled: Bool
     let action: () -> Void
 
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.hushwoodPageVisible) private var isPageVisible
+    @Environment(\.hushwoodWindowVisible) private var isWindowVisible
     @State private var isHovering = false
+
+    private var isSceneVisible: Bool { isPageVisible && isWindowVisible }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
@@ -852,8 +931,7 @@ private struct HushwoodPeerToolRow: View {
                 Text(tool.detail)
                     .font(JingType.rowTitle)
                     .foregroundStyle(JingTheme.inkSecondary(scheme))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                    .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                 Image("HushwoodCircleGo")
@@ -866,7 +944,7 @@ private struct HushwoodPeerToolRow: View {
                     .accessibilityHidden(true)
             }
             .padding(.horizontal, 10)
-            .frame(height: 38)
+            .frame(minHeight: 38)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background {
                 if isHovering {
@@ -874,7 +952,7 @@ private struct HushwoodPeerToolRow: View {
                 }
             }
             .contentShape(shape)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isHovering)
+            .animation(animationsEnabled ? .easeOut(duration: 0.12) : nil, value: isHovering)
         }
         .buttonStyle(.plain)
         .jingLinkPointer()
@@ -882,7 +960,18 @@ private struct HushwoodPeerToolRow: View {
             guard isHovering != hovering else { return }
             isHovering = hovering
         }
+        .onChange(of: isSceneVisible) { _, visible in
+            if !visible, isHovering {
+                var tx = Transaction(animation: nil)
+                tx.disablesAnimations = true
+                withTransaction(tx) {
+                    isHovering = false
+                }
+            }
+        }
+        .onDisappear { isHovering = false }
         .help(Text(verbatim: tool.url.absoluteString.replacingOccurrences(of: "https://", with: "")))
+        .accessibilityAddTraits(.isLink)
     }
 }
 
@@ -901,6 +990,8 @@ struct ColophonMistDisclosureTray<Content: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.hushwoodPageVisible) private var isPageVisible
+    @Environment(\.hushwoodWindowVisible) private var isWindowVisible
     @State private var isHeaderHovering = false
 
     init(
@@ -921,12 +1012,20 @@ struct ColophonMistDisclosureTray<Content: View>: View {
         reduceTransparency || colorSchemeContrast == .increased
     }
 
+    private var isSceneVisible: Bool {
+        isPageVisible && isWindowVisible
+    }
+
+    private var animationsEnabled: Bool {
+        isSceneVisible && !reduceMotion
+    }
+
     private var hoverAnimation: Animation? {
-        reduceMotion ? nil : .easeOut(duration: 0.12)
+        animationsEnabled ? .easeOut(duration: 0.12) : nil
     }
 
     private var revealAnimation: Animation? {
-        reduceMotion ? nil : .easeInOut(duration: 0.2)
+        animationsEnabled ? .easeInOut(duration: 0.2) : nil
     }
 
     var body: some View {
@@ -941,7 +1040,7 @@ struct ColophonMistDisclosureTray<Content: View>: View {
                     Text(title)
                         .font(JingType.settingTitle)
                         .foregroundStyle(JingTheme.inkPrimary(scheme))
-                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
 
                     Spacer(minLength: 12)
 
@@ -949,14 +1048,21 @@ struct ColophonMistDisclosureTray<Content: View>: View {
                         Text(summary)
                             .font(JingType.secondary)
                             .monospacedDigit()
-                            .foregroundStyle(JingTheme.inkSecondary(scheme).opacity(isHeaderHovering ? 0.92 : 0.78))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
+                            .foregroundStyle(
+                                isHeaderHovering
+                                    ? JingTheme.inkPrimary(scheme)
+                                    : JingTheme.inkSecondary(scheme)
+                            )
+                            .fixedSize(horizontal: false, vertical: true)
                     }
 
                     Image(systemName: "chevron.right")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(JingTheme.inkSecondary(scheme).opacity(isHeaderHovering ? 0.95 : 0.65))
+                        .foregroundStyle(
+                            isHeaderHovering
+                                ? JingTheme.inkPrimary(scheme)
+                                : JingTheme.inkSecondary(scheme)
+                        )
                         .rotationEffect(.degrees(isExpanded ? 90 : 0))
                         .animation(revealAnimation, value: isExpanded)
                         .frame(width: 14, height: 14)
@@ -970,10 +1076,24 @@ struct ColophonMistDisclosureTray<Content: View>: View {
             .buttonStyle(.plain)
             .onHover { hovering in
                 guard isHeaderHovering != hovering else { return }
-                withAnimation(hoverAnimation) {
+                if let hoverAnimation {
+                    withAnimation(hoverAnimation) {
+                        isHeaderHovering = hovering
+                    }
+                } else {
                     isHeaderHovering = hovering
                 }
             }
+            .onChange(of: isSceneVisible) { _, visible in
+                if !visible, isHeaderHovering {
+                    var tx = Transaction(animation: nil)
+                    tx.disablesAnimations = true
+                    withTransaction(tx) {
+                        isHeaderHovering = false
+                    }
+                }
+            }
+            .onDisappear { isHeaderHovering = false }
             .onKeyPress(.leftArrow) {
                 guard isExpanded else { return .ignored }
                 onToggle()
@@ -985,9 +1105,9 @@ struct ColophonMistDisclosureTray<Content: View>: View {
                 return .handled
             }
             .accessibilityElement(children: .combine)
-            .accessibilityValue(isExpanded ? "已展开" : "已收起")
+            .accessibilityValue(isExpanded ? String(localized: "已展开") : String(localized: "已收起"))
 
-            ColophonHeightReveal(isExpanded: isExpanded, reduceMotion: reduceMotion) {
+            ColophonHeightReveal(isExpanded: isExpanded, reduceMotion: !animationsEnabled) {
                 content()
                     .padding(.horizontal, 16)
                     .padding(.top, 2)
@@ -997,6 +1117,7 @@ struct ColophonMistDisclosureTray<Content: View>: View {
             .clipped()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .observingHushwoodWindowVisibility()
         .background {
             shape.fill(JingTheme.overlay(scheme, fillAlpha))
                 .animation(hoverAnimation, value: isHeaderHovering)
@@ -1075,6 +1196,15 @@ private struct ColophonHeightReveal<Content: View>: View {
                 keepMountedWhileCollapsing = false
             }
         }
+        .onChange(of: reduceMotion) { _, disabled in
+            if disabled, !isExpanded, keepMountedWhileCollapsing {
+                var transaction = Transaction(animation: nil)
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    keepMountedWhileCollapsing = false
+                }
+            }
+        }
         .task(id: isExpanded) {
             guard !isExpanded, keepMountedWhileCollapsing else { return }
             if !reduceMotion {
@@ -1092,16 +1222,40 @@ private struct ColophonHeightReveal<Content: View>: View {
 
 // MARK: - About Colophon Update Primitives
 
-/// 3pt slim capsule progress bar for live update downloads.
+/// 3pt slim capsule progress bar for live update downloads (60 FPS cap, pauses when hidden/occluded).
 @MainActor
 struct ColophonSlimProgressBar: View {
     let progress: Double
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.hushwoodPageVisible) private var isPageVisible
+    @Environment(\.hushwoodWindowVisible) private var isWindowVisible
+
+    @State private var displayedProgress: Double
+    @State private var lastStepTime: CFTimeInterval = 0
+    @State private var trailingTask: Task<Void, Never>?
+
+    init(progress: Double) {
+        self.progress = progress
+        let initial = progress.isFinite ? min(max(progress, 0), 1) : 0
+        self._displayedProgress = State(initialValue: initial)
+    }
+
+    private var clampedTarget: Double {
+        progress.isFinite ? min(max(progress, 0), 1) : 0
+    }
+
+    private var isSceneVisible: Bool {
+        isPageVisible && isWindowVisible
+    }
+
+    private var animationsEnabled: Bool {
+        isSceneVisible && !reduceMotion
+    }
 
     var body: some View {
-        let clamped = progress.isFinite ? min(max(progress, 0), 1) : 0
+        let shown = min(max(displayedProgress, 0), 1)
         GeometryReader { proxy in
             ZStack(alignment: .leading) {
                 Capsule(style: .continuous)
@@ -1109,17 +1263,75 @@ struct ColophonSlimProgressBar: View {
 
                 Capsule(style: .continuous)
                     .fill(JingTheme.accent(scheme))
-                    .frame(width: max(clamped > 0 ? 3 : 0, proxy.size.width * clamped))
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: clamped)
+                    .frame(width: max(shown > 0 ? 3 : 0, proxy.size.width * shown))
+                    .animation(animationsEnabled ? .easeOut(duration: 0.18) : nil, value: shown)
             }
         }
         .frame(height: 3)
+        .observingHushwoodWindowVisibility()
+        .onChange(of: clampedTarget) { _, target in
+            syncDisplayedProgress(to: target)
+        }
+        .onChange(of: isSceneVisible) { _, visible in
+            trailingTask?.cancel()
+            trailingTask = nil
+            if visible {
+                var tx = Transaction(animation: nil)
+                tx.disablesAnimations = true
+                withTransaction(tx) {
+                    displayedProgress = clampedTarget
+                }
+                lastStepTime = CACurrentMediaTime()
+            }
+        }
+        .onDisappear {
+            trailingTask?.cancel()
+            trailingTask = nil
+        }
         .accessibilityLabel("下载进度")
-        .accessibilityValue("\(Int(round(clamped * 100)))%")
+        .accessibilityValue("\(Int(round(clampedTarget * 100)))%")
+    }
+
+    private func syncDisplayedProgress(to target: Double) {
+        guard isSceneVisible else {
+            trailingTask?.cancel()
+            trailingTask = nil
+            return
+        }
+        let now = CACurrentMediaTime()
+        let interval = HushwoodForestBackdrop.maxFrameInterval
+        let elapsed = now - lastStepTime
+        if elapsed >= interval || target <= 0 || target >= 1 {
+            trailingTask?.cancel()
+            trailingTask = nil
+            lastStepTime = now
+            applyDisplayedProgress(target)
+        } else if trailingTask == nil {
+            let remaining = max(0.001, interval - elapsed)
+            trailingTask = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(remaining))
+                guard !Task.isCancelled, isSceneVisible else { return }
+                trailingTask = nil
+                lastStepTime = CACurrentMediaTime()
+                applyDisplayedProgress(clampedTarget)
+            }
+        }
+    }
+
+    private func applyDisplayedProgress(_ value: Double) {
+        if reduceMotion {
+            var tx = Transaction(animation: nil)
+            tx.disablesAnimations = true
+            withTransaction(tx) {
+                displayedProgress = value
+            }
+        } else {
+            displayedProgress = value
+        }
     }
 }
 
-/// 29pt Colophon update action capsule matching Hushwood's About header rhythm.
+/// Colophon update action capsule reusing Jing's high-contrast `JingCapsuleButton` palette (>= 4.5:1).
 @MainActor
 struct ColophonActionCapsuleButton: View {
     let title: String
@@ -1127,9 +1339,9 @@ struct ColophonActionCapsuleButton: View {
     let disabled: Bool
     let action: () -> Void
 
-    @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isHovering = false
+    @Environment(\.hushwoodPageVisible) private var isPageVisible
+    @Environment(\.hushwoodWindowVisible) private var isWindowVisible
 
     init(
         _ title: String,
@@ -1143,44 +1355,25 @@ struct ColophonActionCapsuleButton: View {
         self.action = action
     }
 
-    private var activeHover: Bool { isHovering && !disabled }
+    private var animationsEnabled: Bool {
+        !reduceMotion && isPageVisible && isWindowVisible
+    }
 
     var body: some View {
-        let shape = Capsule(style: .continuous)
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(prominent ? Color.white : JingTheme.inkPrimary(scheme))
-                .lineLimit(1)
-                .padding(.horizontal, prominent ? 14 : 13)
-                .frame(height: 29)
-                .background {
-                    if prominent {
-                        shape
-                            .fill(JingTheme.accent(scheme))
-                            .overlay {
-                                if activeHover {
-                                    shape.fill(Color.white.opacity(0.10))
-                                }
-                            }
-                    } else {
-                        shape
-                            .fill(JingTheme.overlay(scheme, activeHover ? 0.11 : 0.068))
-                            .overlay(shape.strokeBorder(JingTheme.settingsHairline(scheme), lineWidth: 0.5))
-                    }
-                }
-                .contentShape(shape)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: activeHover)
+        JingCapsuleButton(
+            title,
+            scale: .regular,
+            prominent: prominent,
+            disabled: disabled,
+            action: action
+        )
+        .observingHushwoodWindowVisibility()
+        .transaction { tx in
+            if !animationsEnabled {
+                tx.animation = nil
+                tx.disablesAnimations = true
+            }
         }
-        .buttonStyle(.plain)
-        .fixedSize(horizontal: true, vertical: false)
-        .disabled(disabled)
-        .opacity(disabled ? 0.45 : 1.0)
-        .onHover { hovering in
-            guard isHovering != hovering else { return }
-            isHovering = hovering
-        }
-        .onDisappear { isHovering = false }
     }
 }
 
@@ -1194,6 +1387,8 @@ struct JingCreditsDisclosureContent: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            JingSourceRepositoryRow()
+
             JingUpstreamAttributionRow()
 
             Text("「Mole」名称与标识为 Mole 项目商标。Jing 为独立开源项目，遵循 GPL-3.0-only 许可协议。")
@@ -1207,9 +1402,53 @@ struct JingCreditsDisclosureContent: View {
 }
 
 @MainActor
-private struct JingUpstreamAttributionRow: View {
+private struct JingSourceRepositoryRow: View {
+    private static let repositoryURL = URL(string: "https://github.com/elijah7x/jing")!
+
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.openURL) private var openURL
+    @State private var isHovering = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("开源代码")
+                .font(JingType.caption)
+                .foregroundStyle(JingTheme.inkSecondary(scheme))
+
+            Button {
+                openURL(Self.repositoryURL)
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Text(verbatim: "elijah7x/jing · https://github.com/elijah7x/jing")
+                        .font(JingType.secondary)
+                        .underline(isHovering)
+
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 10, weight: .medium))
+                        .accessibilityHidden(true)
+                }
+                .foregroundStyle(isHovering ? JingTheme.inkPrimary(scheme) : JingTheme.inkSecondary(scheme))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .jingLinkPointer()
+            .onHover { isHovering = $0 }
+            .onDisappear { isHovering = false }
+            .help(Text(verbatim: "https://github.com/elijah7x/jing"))
+            .accessibilityLabel("访问 Jing 源代码仓库 https://github.com/elijah7x/jing")
+            .accessibilityAddTraits(.isLink)
+        }
+    }
+}
+
+@MainActor
+private struct JingUpstreamAttributionRow: View {
+    private static let upstreamURL = URL(string: "https://github.com/tw93/Mole")!
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.openURL) private var openURL
     @State private var isLicensePopoverPresented = false
+    @State private var isUpstreamHovering = false
 
     var body: some View {
         HStack(alignment: .center, spacing: 16) {
@@ -1222,11 +1461,30 @@ private struct JingUpstreamAttributionRow: View {
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(JingTheme.inkPrimary(scheme))
 
-                Text(verbatim: "tw93/Mole · https://github.com/tw93/Mole")
-                    .font(JingType.secondary)
-                    .foregroundStyle(JingTheme.inkSecondary(scheme))
+                Button {
+                    openURL(Self.upstreamURL)
+                } label: {
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        Text(verbatim: "tw93/Mole · https://github.com/tw93/Mole")
+                            .font(JingType.secondary)
+                            .underline(isUpstreamHovering)
 
-                Text("Jing 内置开源 Mole CLI 源码子集用于扫描与卸载，整体以 GPL-3.0-only 开源发布。")
+                        Image(systemName: "arrow.up.right")
+                            .font(.system(size: 10, weight: .medium))
+                            .accessibilityHidden(true)
+                    }
+                    .foregroundStyle(isUpstreamHovering ? JingTheme.inkPrimary(scheme) : JingTheme.inkSecondary(scheme))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .jingLinkPointer()
+                .onHover { isUpstreamHovering = $0 }
+                .onDisappear { isUpstreamHovering = false }
+                .help(Text(verbatim: "https://github.com/tw93/Mole"))
+                .accessibilityLabel("访问上游 Mole 仓库 https://github.com/tw93/Mole")
+                .accessibilityAddTraits(.isLink)
+
+                Text("Jing 包含基于 GPL-3.0 协议的 Mole 修改版源码子集，具体修改说明见 Vendor/README.md。")
                     .font(JingType.secondary)
                     .foregroundStyle(JingTheme.inkSecondary(scheme))
             }
@@ -1234,9 +1492,11 @@ private struct JingUpstreamAttributionRow: View {
 
             Spacer(minLength: 12)
 
-            JingCapsuleButton("查看", scale: .small) {
+            JingCapsuleButton(String(localized: "查看"), scale: .small) {
                 isLicensePopoverPresented.toggle()
             }
+            .accessibilityLabel("查看 Vendor/README.md 修改说明与开源许可协议")
+            .accessibilityAddTraits(isLicensePopoverPresented ? .isSelected : [])
             .anchoredPopover(isPresented: $isLicensePopoverPresented, arrowEdge: .bottom) {
                 JingLicenseNoticesPopover()
             }
@@ -1256,8 +1516,17 @@ private struct JingLicenseNoticesPopover: View {
 
     private static let documents: [NoticeDocument] = [
         NoticeDocument(
+            id: "vendor-readme",
+            title: String(localized: "Mole 修改子集说明（Vendor/README.md）"),
+            body: loadText(
+                url: Bundle.main.url(forResource: "README", withExtension: "md", subdirectory: "Vendor")
+                    ?? Bundle.main.resourceURL?.appendingPathComponent("Vendor/README.md"),
+                fallbackName: "Vendor/README.md"
+            )
+        ),
+        NoticeDocument(
             id: "license",
-            title: "Jing 许可协议（GPL-3.0-only）",
+            title: String(localized: "Jing 许可协议（GPL-3.0-only）"),
             body: loadText(
                 url: Bundle.main.url(forResource: "LICENSE", withExtension: nil)
                     ?? Bundle.main.resourceURL?.appendingPathComponent("LICENSE"),
@@ -1266,7 +1535,7 @@ private struct JingLicenseNoticesPopover: View {
         ),
         NoticeDocument(
             id: "trademark",
-            title: "上游商标声明（Mole）",
+            title: String(localized: "上游商标声明（Mole）"),
             body: loadText(
                 url: Bundle.main.url(forResource: "TRADEMARK", withExtension: "md", subdirectory: "Vendor/Mole")
                     ?? Bundle.main.resourceURL?.appendingPathComponent("Vendor/Mole/TRADEMARK.md"),
@@ -1301,7 +1570,7 @@ private struct JingLicenseNoticesPopover: View {
 
     private static func loadText(url: URL?, fallbackName: String) -> String {
         guard let url, let raw = try? String(contentsOf: url, encoding: .utf8) else {
-            return "当前应用包内未找到 \(fallbackName) 文件。"
+            return String(localized: "当前应用包内未找到 \(fallbackName) 文件。")
         }
         return unwrapped(raw)
     }

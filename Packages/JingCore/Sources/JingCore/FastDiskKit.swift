@@ -301,7 +301,11 @@ public final class DarwinRootListingCache: @unchecked Sendable {
         readDirectory(directory, allowCached: true)
     }
 
-    private func readDirectory(_ directory: String, allowCached: Bool) -> [DarwinDirEntry] {
+    func entries(in directory: String, onFailure: (Int32) -> Void) -> [DarwinDirEntry] {
+        readDirectory(directory, allowCached: cacheMutableMetadata, onFailure: onFailure)
+    }
+
+    private func readDirectory(_ directory: String, allowCached: Bool, onFailure: (Int32) -> Void = { _ in }) -> [DarwinDirEntry] {
         FastDiskKit.withNoDatalessMaterialization {
             var info = stat()
             guard lstat(directory, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { return [] }
@@ -313,6 +317,7 @@ public final class DarwinRootListingCache: @unchecked Sendable {
             defer { buffer.deallocate() }
             var entries = [DarwinDirEntry]()
             do {
+                errno = 0
                 try BulkDirectory.read(directory, buffer: buffer, listing: true, accept: {
                     Stamp($0) == stamp
                 }) { record in
@@ -334,7 +339,10 @@ public final class DarwinRootListingCache: @unchecked Sendable {
                         logicalSize: record.logical ?? fallback.st_size
                     ))
                 }
-            } catch { return [] }
+            } catch {
+                onFailure(errno)
+                return []
+            }
             entries.sort { $0.name < $1.name }
             if lstat(directory, &info) == 0, Stamp(info) == stamp {
                 lock.withLock {
@@ -364,7 +372,15 @@ public struct ProcessSnapshot: Sendable {
 
     public let entries: [Entry]
 
+    public let complete: Bool
+
+    init(entries: [Entry], complete: Bool = true) {
+        self.entries = entries
+        self.complete = complete
+    }
+
     public static func capture() -> ProcessSnapshot {
+        var complete = false
         let capacity = max(0, Int(proc_listallpids(nil, 0))) + 128
         var pids = [pid_t](repeating: 0, count: capacity)
         let count = pids.withUnsafeMutableBytes { proc_listallpids($0.baseAddress, Int32($0.count)) }
@@ -388,9 +404,14 @@ public struct ProcessSnapshot: Sendable {
             try ps.run()
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
             ps.waitUntilExit()
+            complete = ps.terminationReason == .exit && ps.terminationStatus == 0 && !data.isEmpty
             for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
                 let fields = line.split(maxSplits: 1, whereSeparator: { $0.isWhitespace })
-                guard fields.count == 2, let pid = Int32(fields[0]), pid > 0 else { continue }
+                guard fields.count == 2, let pid = Int32(fields[0]) else {
+                    complete = false
+                    continue
+                }
+                guard pid > 0 else { continue }
                 let rest = fields[1].drop(while: { $0.isWhitespace })
                 let known = byPID[pid]
                 // Darwin comm can contain spaces. Prefer the full libproc path when available.
@@ -405,10 +426,11 @@ public struct ProcessSnapshot: Sendable {
         } catch {
             // libproc still gives executable paths when ps cannot launch.
         }
-        return ProcessSnapshot(entries: byPID.values.sorted { $0.pid < $1.pid })
+        return ProcessSnapshot(entries: byPID.values.sorted { $0.pid < $1.pid }, complete: complete && !byPID.isEmpty)
     }
 
     public func isAppRunning(appPath: String, executableName: String? = nil, bundleID: String? = nil) -> Bool {
+        guard complete else { return true }
         guard !appPath.isEmpty else { return false }
         let resolved = URL(fileURLWithPath: appPath).resolvingSymlinksInPath().path
         let roots = Set([appPath, resolved]).map { childPath($0, "Contents/") }

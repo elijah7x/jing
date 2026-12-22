@@ -155,6 +155,7 @@ fi
 # 3. Load upstream Mole uninstall libraries (Trash-only, never permanent).
 export MOLE_DELETE_MODE=trash MOLE_CURRENT_COMMAND=uninstall HOMEBREW_NO_AUTO_UPDATE=1
 if [[ "$privileged" == true ]]; then
+    source "$mole_root/../../Engine/privileged.sh"
     _jing_mole_bin_dir="$mole_root/bin"
     _jing_mole_src_body="$(/usr/bin/awk '
         NR <= 15 && $0 == "if [[ \"$EUID\" -eq 0 ]]; then" { skip_euid = 1; next }
@@ -166,14 +167,7 @@ if [[ "$privileged" == true ]]; then
     ' "$mole_root/bin/uninstall.sh")"
     eval "$_jing_mole_src_body"
     unset _jing_mole_src_body _jing_mole_bin_dir
-    # Never execute Homebrew probes as root.
-    _mole_brew_probe() {
-        local duration="$1"
-        shift
-        run_with_timeout "$duration" /usr/bin/sudo -n -u "$SUDO_USER" \
-            /usr/bin/env HOME="$HOME" PATH="$PATH" HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_NO_AUTO_UPDATE=1 \
-            /bin/bash --noprofile --norc -c 'brew "$@"' mole-brew-probe "$@"
-    }
+    jing_privileged_overrides
 else
     source "$mole_root/bin/uninstall.sh"
 fi
@@ -312,8 +306,7 @@ emit_receipts() {
 
 mark_item() {
     local idx="$1" st="$2" rsn="$3"
-    item_status[$idx]="$st"
-    item_reason[$idx]="$rsn"
+    item_status[$idx]="$st" item_reason[$idx]="$rsn"
 }
 
 skip_all_and_exit() {
@@ -636,13 +629,7 @@ validate_home_item_ancestors() {
 }
 
 is_target_app_running() {
-    local exec_name="" info_plist=""
-    info_plist=$(target_info_plist_path "$target_app")
-    if [[ -f "$info_plist" && ! -L "$info_plist" ]]; then
-        exec_name=$(run_with_timeout "$MOLE_TIMEOUT_QUICK_DETECT_SEC" \
-            /usr/bin/plutil -extract CFBundleExecutable raw "$info_plist" 2> /dev/null) || exec_name=""
-    fi
-    if _uninstall_app_running_by_executable "$app_label" "$exec_name"; then
+    if _uninstall_app_running_by_executable "$app_label" "$jing_target_executable"; then
         return 0
     fi
 
@@ -745,7 +732,8 @@ trash_one_path() {
     fi
     _MOLE_VALIDATION_REASON=""
 
-    local del_rc=0 _JING_CONFIRMED_TRASH_PATH="" last_refusal=""
+    local del_rc=0 last_refusal=""
+    _JING_CONFIRMED_TRASH_PATH=""
     local use_sudo=false
     if [[ "$privileged" == true ]]; then
         if _path_needs_sudo_for_trash "$path" "$kind_tag"; then
@@ -762,10 +750,12 @@ trash_one_path() {
             TRASH_RESULT_REASON="error"
             return 0
         }
+        begin_changes
+        jing_defer_signal=true
         /usr/bin/sudo -n -u "$SUDO_USER" \
-            /usr/bin/env \
+            "${JING_AS_USER_ENV[@]}" \
                 HOME="$home_root" \
-                PATH="$PATH" \
+                PATH="$JING_USER_PATH" \
                 MOLE_DRY_RUN=0 \
                 MOLE_DELETE_MODE=trash \
                 MOLE_UNINSTALL_MODE=1 \
@@ -799,29 +789,35 @@ trash_one_path() {
                 printf "%s\0%s\0%s\0%s\0" "$_rc" "$_JING_CONFIRMED_TRASH_PATH" "$_lr" "${_MOLE_VALIDATION_REASON:-}"
             ' _ "$mole_root" "$path" "$expected_stamp" "$expected_sha256" "$absent_path" "$kind_tag" "$expected_bundle_id" \
             > "$sub_out" 3>&- || sub_rc=$?
-        if [[ $sub_rc -ge 128 ]]; then
-            rm -f -- "$sub_out" 2> /dev/null || true
-            exit "$sub_rc"
-        fi
         local sub_del_rc="" sub_confirmed="" sub_refusal="" sub_val_reason=""
-        if [[ $sub_rc -eq 0 ]] && {
+        if {
             IFS= read -r -d '' sub_del_rc &&
             IFS= read -r -d '' sub_confirmed &&
             IFS= read -r -d '' sub_refusal &&
             IFS= read -r -d '' sub_val_reason
         } < "$sub_out" && [[ "$sub_del_rc" =~ ^[0-9]+$ ]]; then
             del_rc="$sub_del_rc"
-            _JING_CONFIRMED_TRASH_PATH="$sub_confirmed"
+            if [[ "$sub_confirmed" == "$path" ]]; then
+                _JING_CONFIRMED_TRASH_PATH="$path"
+            fi
             last_refusal="$sub_refusal"
             _MOLE_VALIDATION_REASON="$sub_val_reason"
         else
-            rm -f -- "$sub_out" 2> /dev/null || true
+            sub_del_rc=""
+        fi
+        rm -f -- "$sub_out" 2> /dev/null || true
+        if mole_rc_signal "$sub_rc"; then
+            exit "$sub_rc"
+        fi
+        if [[ $sub_rc -ne 0 || -z "$sub_del_rc" ]]; then
+            resume_signals
             TRASH_RESULT_STATUS="failed"
             TRASH_RESULT_REASON="error"
             return 0
         fi
-        rm -f -- "$sub_out" 2> /dev/null || true
     else
+        begin_changes
+        jing_defer_signal=true
         MOLE_DRY_RUN=0 MOLE_DELETE_MODE=trash MOLE_UNINSTALL_MODE=1 \
             mole_delete "$path" "$use_sudo" "$expected_stamp" "$expected_sha256" "$absent_path" || del_rc=$?
         if [[ ${#_MOLE_UNINSTALL_REFUSAL_REASONS[@]} -gt 0 ]]; then
@@ -829,12 +825,17 @@ trash_one_path() {
         fi
     fi
 
-    if [[ $del_rc -ge 128 ]]; then
+    resume_signals
+    if mole_rc_signal "$del_rc"; then
         exit "$del_rc"
+    fi
+    # Mole confirmed this move even if a later step ran out of time.
+    if [[ "$_JING_CONFIRMED_TRASH_PATH" == "$path" && ! -e "$path" && ! -L "$path" ]]; then
+        del_rc=0
     fi
     if mole_rc_timeout "$del_rc"; then
         TRASH_RESULT_STATUS="failed"
-        TRASH_RESULT_REASON="error"
+        TRASH_RESULT_REASON="timeout"
         return 0
     fi
 
@@ -964,7 +965,7 @@ cask_info_app_names() {
     mole_rc_timeout_or_signal "$info_rc" && return "$info_rc"
     [[ $info_rc -eq 0 ]] || return 2
 
-    local in_apps=false line="" trimmed="" cand=""
+    local in_apps=false line="" trimmed="" cand="" parsed_app_count=0
     local re_tagged='^(.*\.[aA][pP][pP])[[:space:]]+\([aA][pP][pP]\)$'
     local re_bare='^(.*\.[aA][pP][pP])$'
     while IFS= read -r line; do
@@ -984,7 +985,9 @@ cask_info_app_names() {
         elif [[ "$in_apps" == true && "$trimmed" =~ $re_bare ]]; then
             cand="${BASH_REMATCH[1]##*/}"
         fi
-        [[ -n "$cand" ]] && printf '%s\n' "$cand"
+        [[ -n "$cand" ]] || continue
+        printf '%s\n' "$cand"
+        parsed_app_count=$((parsed_app_count + 1))
     done <<< "$info_out"
     [[ $parsed_app_count -gt 0 ]] || return 2
     return 0
@@ -1440,6 +1443,8 @@ if [[ "$live_bundle_id" != "$expected_bundle_id" ]]; then
 fi
 
 target_info_plist=$(target_info_plist_path "$target_app")
+jing_target_executable=$(run_with_timeout "$MOLE_TIMEOUT_QUICK_DETECT_SEC" \
+    /usr/bin/plutil -extract CFBundleExecutable raw "$target_info_plist" 2> /dev/null) || jing_target_executable=""
 bundle_display_name=$(run_with_timeout "$MOLE_TIMEOUT_QUICK_DETECT_SEC" \
     /usr/bin/plutil -extract CFBundleName raw "$target_info_plist" 2> /dev/null) || bundle_display_name=""
 bundle_cf_display_name=$(run_with_timeout "$MOLE_TIMEOUT_QUICK_DETECT_SEC" \
@@ -1462,7 +1467,7 @@ if [[ "$privileged" == true ]]; then
     # sudo closes descriptors above 2. Pass the already-open private file
     # through unused stdin, then restore stdin before any discovery probe.
     /usr/bin/sudo -n -u "$SUDO_USER" \
-        /usr/bin/env HOME="$home_root" PATH="$PATH" MOLE_DRY_RUN=1 HOMEBREW_NO_AUTO_UPDATE=1 \
+        "${JING_AS_USER_ENV[@]}" HOME="$home_root" PATH="$JING_USER_PATH" MOLE_DRY_RUN=1 HOMEBREW_NO_AUTO_UPDATE=1 \
         JING_PREVIEW_SKIP_SIZES=1 /bin/bash -c '
             if [[ "$3" == true ]]; then
                 exec 4>&0
@@ -2100,6 +2105,74 @@ MOLE_DRY_RUN=0 log_operation_session_start uninstall
 trashed_count=0
 post_teardown_pid=""
 
+# Mole installs cleanup as its EXIT trap. Take ownership only at the first
+# mutation and call that same cleanup after the single receipt emission.
+jing_started=false
+jing_defer_signal=false
+jing_interrupted=false
+_JING_CONFIRMED_TRASH_PATH=""
+declare -a ready_leftovers=()
+
+begin_changes() {
+    [[ "$jing_started" == false ]] || return 0
+    trap finish_uninstall EXIT
+    trap 'jing_interrupted=true; if [[ "$jing_defer_signal" != true ]]; then exit 130; fi' INT TERM HUP
+    jing_started=true
+}
+
+# Let Mole publish the result of the current move before unwinding. The
+# per-move batch guard also checks this flag before allowing the next path.
+resume_signals() {
+    jing_defer_signal=false
+    [[ "$jing_interrupted" == false ]] || exit 130
+}
+
+finish_uninstall() {
+    trap '' INT TERM HUP
+    trap - EXIT
+    set +eu
+    local n path moved deadline
+    if [[ -n "$post_teardown_pid" ]]; then
+        deadline=$((SECONDS + 10))
+        while kill -0 "$post_teardown_pid" 2>/dev/null && (( SECONDS < deadline )); do
+            sleep 0.1
+        done
+        if kill -0 "$post_teardown_pid" 2>/dev/null; then
+            kill -TERM "$post_teardown_pid" 2>/dev/null
+            sleep 0.2
+            kill -KILL "$post_teardown_pid" 2>/dev/null
+        fi
+        wait "$post_teardown_pid" 2>/dev/null
+    fi
+    # Keep positive evidence outside function-local scopes so EXIT also
+    # recovers it on errexit, including a partially completed Mole batch.
+    for ((n=0; n<${#req_paths[@]}; n++)); do
+        [[ -z "${item_status[$n]}" ]] || continue
+        path="${req_paths[$n]}"
+        for moved in "$_JING_CONFIRMED_TRASH_PATH" "${_MOLE_TRASH_BATCH_MOVED_PATHS[@]}"; do
+            [[ "$moved" == "$path" && ! -e "$path" && ! -L "$path" ]] || continue
+            mark_item "$n" trashed ok
+            if [[ $n -ne $app_req_index ]]; then
+                mark_moved_descendants "$n"
+            fi
+            break
+        done
+    done
+    trashed_count=0
+    for ((n=0; n<${#req_paths[@]}; n++)); do
+        case "${item_status[$n]}" in
+            "") mark_item "$n" failed interrupted ;;
+            trashed|uninstalled) trashed_count=$((trashed_count + 1)) ;;
+        esac
+    done
+    emit_receipts
+    MOLE_DRY_RUN=0 log_operation_session_end uninstall "$trashed_count" 0
+    # cleanup resets signal traps and calls exit. Isolate both so a
+    # second signal during cleanup cannot change the receipt exit status.
+    ( cleanup 0 )
+    exit 0
+}
+
 # 10. Execute app bundle removal first when selected.
 if [[ "$remove_app" == true && -z "${item_status[$app_req_index]}" ]]; then
     if is_target_app_running; then
@@ -2108,7 +2181,6 @@ if [[ "$remove_app" == true && -z "${item_status[$app_req_index]}" ]]; then
         recheck_rc=0
         _batch_selected_app_plan_matches "$target_app" "$expected_app_stamp" "$expected_info_stamp" || recheck_rc=$?
         if mole_rc_timeout_or_signal "$recheck_rc"; then
-            MOLE_DRY_RUN=0 log_operation_session_end uninstall "$trashed_count" 0
             exit "$recheck_rc"
         elif [[ $recheck_rc -ne 0 ]]; then
             mark_item "$app_req_index" skipped changed
@@ -2116,7 +2188,6 @@ if [[ "$remove_app" == true && -z "${item_status[$app_req_index]}" ]]; then
             cur_jb="" cur_jb_rc=0
             cur_jb=$(mole_uninstall_jetbrains_selector "$target_app" "$expected_bundle_id") || cur_jb_rc=$?
             if mole_rc_signal "$cur_jb_rc"; then
-                MOLE_DRY_RUN=0 log_operation_session_end uninstall "$trashed_count" 0
                 exit "$cur_jb_rc"
             fi
             if [[ $cur_jb_rc -ne 0 || "$cur_jb" != "$expected_jetbrains_selector" ]]; then
@@ -2126,6 +2197,7 @@ if [[ "$remove_app" == true && -z "${item_status[$app_req_index]}" ]]; then
     fi
 
     if [[ -z "${item_status[$app_req_index]}" ]]; then
+        begin_changes
         # Upstream unregister_app_bundle requires the bundle path to still exist on disk
         # (Vendor/Mole/lib/uninstall/batch.sh:672-677), so run pre-removal teardown first.
         if [[ "${MOLE_TEST_MODE:-0}" != "1" && "${MOLE_TEST_NO_AUTH:-0}" != "1" ]]; then
@@ -2134,7 +2206,7 @@ if [[ "$remove_app" == true && -z "${item_status[$app_req_index]}" ]]; then
             if [[ "$privileged" == true ]]; then
                 pre_td_rc=0
                 /usr/bin/sudo -n -u "$SUDO_USER" \
-                    /usr/bin/env HOME="$home_root" PATH="$PATH" MOLE_DRY_RUN=0 \
+                    "${JING_AS_USER_ENV[@]}" HOME="$home_root" PATH="$JING_USER_PATH" MOLE_DRY_RUN=0 \
                         MOLE_DELETE_MODE=trash MOLE_CURRENT_COMMAND=uninstall HOMEBREW_NO_AUTO_UPDATE=1 \
                     /bin/bash -c '
                         set -euo pipefail
@@ -2142,24 +2214,21 @@ if [[ "$remove_app" == true && -z "${item_status[$app_req_index]}" ]]; then
                         declare -F stop_launch_services > /dev/null 2>&1 && { stop_launch_services "$2" false "$3" || true; }
                         declare -F unregister_app_bundle > /dev/null 2>&1 && { unregister_app_bundle "$3" || true; }
                     ' _ "$mole_root" "$pre_teardown_bid" "$target_app" >&2 3>&- || pre_td_rc=$?
-                if [[ $pre_td_rc -ge 128 ]]; then
-                    MOLE_DRY_RUN=0 log_operation_session_end uninstall "$trashed_count" 0
+                if mole_rc_signal "$pre_td_rc"; then
                     exit "$pre_td_rc"
                 fi
             else
                 if declare -F stop_launch_services > /dev/null 2>&1; then
                     pre_td_rc=0
                     stop_launch_services "$pre_teardown_bid" false "$target_app" >&2 3>&- || pre_td_rc=$?
-                    if [[ $pre_td_rc -ge 128 ]]; then
-                        MOLE_DRY_RUN=0 log_operation_session_end uninstall "$trashed_count" 0
+                    if mole_rc_signal "$pre_td_rc"; then
                         exit "$pre_td_rc"
                     fi
                 fi
                 if declare -F unregister_app_bundle > /dev/null 2>&1; then
                     pre_td_rc=0
                     unregister_app_bundle "$target_app" >&2 3>&- || pre_td_rc=$?
-                    if [[ $pre_td_rc -ge 128 ]]; then
-                        MOLE_DRY_RUN=0 log_operation_session_end uninstall "$trashed_count" 0
+                    if mole_rc_signal "$pre_td_rc"; then
                         exit "$pre_td_rc"
                     fi
                 fi
@@ -2172,9 +2241,10 @@ if [[ "$remove_app" == true && -z "${item_status[$app_req_index]}" ]]; then
                 mark_item "$app_req_index" failed brewFailed
             else
                 brew_uninstall_rc=0
+                jing_defer_signal=true
                 if [[ "$privileged" == true ]]; then
                     /usr/bin/sudo -n -u "$SUDO_USER" \
-                        /usr/bin/env HOME="$home_root" PATH="$PATH" MOLE_DRY_RUN=0 HOMEBREW_NO_AUTO_UPDATE=1 \
+                        "${JING_AS_USER_ENV[@]}" HOME="$home_root" PATH="$JING_USER_PATH" MOLE_DRY_RUN=0 HOMEBREW_NO_AUTO_UPDATE=1 \
                             MOLE_DELETE_MODE=trash MOLE_CURRENT_COMMAND=uninstall \
                         /bin/bash -c '
                             set -euo pipefail
@@ -2186,6 +2256,10 @@ if [[ "$remove_app" == true && -z "${item_status[$app_req_index]}" ]]; then
                     MOLE_DRY_RUN=0 brew_uninstall_cask "$target_cask_name" "$target_app" "nozap" \
                         > "$brew_out_file" 2>&1 3>&- || brew_uninstall_rc=$?
                 fi
+                if [[ $brew_uninstall_rc -eq 0 && ! -e "$target_app" && ! -L "$target_app" ]]; then
+                    mark_item "$app_req_index" uninstalled brewUninstalled
+                fi
+                resume_signals
                 brew_output=""
                 if [[ -s "$brew_out_file" ]]; then
                     cat -- "$brew_out_file" >&2 || true
@@ -2194,15 +2268,12 @@ if [[ "$remove_app" == true && -z "${item_status[$app_req_index]}" ]]; then
                 rm -f -- "$brew_out_file"
 
                 if [[ $brew_uninstall_rc -eq 0 ]]; then
-                    if [[ ! -e "$target_app" && ! -L "$target_app" ]]; then
-                        mark_item "$app_req_index" uninstalled brewUninstalled
-                    else
+                    if [[ -z "${item_status[$app_req_index]}" ]]; then
                         mark_item "$app_req_index" failed brewFailed
                     fi
                 elif mole_rc_timeout "$brew_uninstall_rc"; then
                     mark_item "$app_req_index" failed brewTimeout
-                elif [[ $brew_uninstall_rc -ge 128 ]]; then
-                    MOLE_DRY_RUN=0 log_operation_session_end uninstall "$trashed_count" 0
+                elif mole_rc_signal "$brew_uninstall_rc"; then
                     exit "$brew_uninstall_rc"
                 else
                     cask_state=2
@@ -2210,14 +2281,12 @@ if [[ "$remove_app" == true && -z "${item_status[$app_req_index]}" ]]; then
                         cask_state=0
                         is_brew_cask_installed "$target_cask_name" 3>&- || cask_state=$?
                     fi
-                    if [[ $cask_state -ge 128 ]]; then
-                        MOLE_DRY_RUN=0 log_operation_session_end uninstall "$trashed_count" 0
+                    if mole_rc_signal "$cask_state"; then
                         exit "$cask_state"
                     elif [[ $cask_state -eq 1 ]]; then
                         fallback_match_rc=0
                         _batch_selected_app_plan_matches "$target_app" "$expected_app_stamp" "$expected_info_stamp" || fallback_match_rc=$?
                         if mole_rc_timeout_or_signal "$fallback_match_rc"; then
-                            MOLE_DRY_RUN=0 log_operation_session_end uninstall "$trashed_count" 0
                             exit "$fallback_match_rc"
                         elif [[ $fallback_match_rc -ne 0 ]]; then
                             mark_item "$app_req_index" skipped changed
@@ -2262,9 +2331,7 @@ if [[ "$remove_app" == true && -z "${item_status[$app_req_index]}" ]]; then
             fi
             i=$((i + 1))
         done
-        MOLE_DRY_RUN=0 log_operation_session_end uninstall "$trashed_count" 0
-        emit_receipts
-        exit 0
+        finish_uninstall
     fi
     trashed_count=$((trashed_count + 1))
 
@@ -2277,7 +2344,7 @@ if [[ "$remove_app" == true && -z "${item_status[$app_req_index]}" ]]; then
             td_rc=0
             if [[ "$privileged" == true ]]; then
                 /usr/bin/sudo -n -u "$SUDO_USER" \
-                    /usr/bin/env HOME="$home_root" PATH="$PATH" MOLE_DRY_RUN=0 \
+                    "${JING_AS_USER_ENV[@]}" HOME="$home_root" PATH="$JING_USER_PATH" MOLE_DRY_RUN=0 \
                     MOLE_DELETE_MODE=trash MOLE_CURRENT_COMMAND=uninstall HOMEBREW_NO_AUTO_UPDATE=1 \
                     /bin/bash -c '
                         source "$1/bin/uninstall.sh"
@@ -2288,8 +2355,7 @@ if [[ "$remove_app" == true && -z "${item_status[$app_req_index]}" ]]; then
             elif declare -F bootout_login_item_helpers >/dev/null; then
                 bootout_login_item_helpers "$login_item_helpers" >&2 3>&- || td_rc=$?
             fi
-            if [[ $td_rc -ge 128 ]]; then
-                MOLE_DRY_RUN=0 log_operation_session_end uninstall "$trashed_count" 0
+            if mole_rc_signal "$td_rc"; then
                 exit "$td_rc"
             fi
         fi
@@ -2311,12 +2377,13 @@ if [[ "$remove_app" == true && -z "${item_status[$app_req_index]}" ]]; then
                 refresh_launch_services_after_uninstall || true
             fi
         }
+        jing_defer_signal=true
         (
             export MOLE_DRY_RUN=0
             set -- "$sibling_shared" "$app_label" "$expected_bundle_id" "$dock_target" "$target_app"
             if [[ "$privileged" == true ]]; then
                 exec /usr/bin/sudo -n -u "$SUDO_USER" \
-                    /usr/bin/env HOME="$home_root" PATH="$PATH" MOLE_DRY_RUN=0 \
+                    "${JING_AS_USER_ENV[@]}" HOME="$home_root" PATH="$JING_USER_PATH" MOLE_DRY_RUN=0 \
                     MOLE_DELETE_MODE=trash MOLE_CURRENT_COMMAND=uninstall HOMEBREW_NO_AUTO_UPDATE=1 \
                     /bin/bash -c "$(declare -f jing_post_uninstall)"'
                         source "$1/bin/uninstall.sh"
@@ -2327,13 +2394,14 @@ if [[ "$remove_app" == true && -z "${item_status[$app_req_index]}" ]]; then
             jing_post_uninstall "$@"
         ) < /dev/null >&2 3>&- &
         post_teardown_pid=$!
+        resume_signals
 
         if [[ "${item_status[$app_req_index]}" == "uninstalled" ]]; then
             (
                 trap '' HUP
                 if [[ "$privileged" == true ]]; then
-                    exec /usr/bin/sudo -n -u "$SUDO_USER" \
-                        /usr/bin/env HOME="$home_root" PATH="$PATH" \
+                    run_with_timeout "$MOLE_TIMEOUT_DISK_VERIFY_SEC" /usr/bin/sudo -n -u "$SUDO_USER" \
+                        "${JING_AS_USER_ENV[@]}" HOME="$home_root" PATH="$JING_USER_PATH" \
                         HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_NO_AUTO_UPDATE=1 NONINTERACTIVE=1 \
                         brew autoremove
                 else
@@ -2370,8 +2438,6 @@ check_selected_children() {
                 d_stamp="" d_rc=0
                 d_stamp=$(mole_deletion_identity "$d_path") || d_rc=$?
                 if mole_rc_timeout_or_signal "$d_rc"; then
-                    [[ -z "${post_teardown_pid:-}" ]] || wait "$post_teardown_pid" 2>/dev/null || true
-                    MOLE_DRY_RUN=0 log_operation_session_end uninstall "$trashed_count" 0
                     exit "$d_rc"
                 fi
                 if [[ $d_rc -ne 0 || "$d_stamp" != "${req_stamps[$d_idx]}" ]]; then
@@ -2405,6 +2471,7 @@ mark_moved_descendants() {
 # immediately before each individual move inside _mole_move_to_trash_batch.
 _jing_batch_verify_item_before_move() {
     [[ "${jing_batch_active:-0}" == 1 ]] || return 0
+    [[ "$jing_interrupted" == false ]] || exit 130
     local p="$1" b_idx matched=-1 cur_stamp="" id_rc=0 child_changed=false
     _mole_expected_path_absent "${jing_batch_absent:-}" || return "$MOLE_ERR_APP_REAPPEARED"
     for b_idx in "${jing_batch_indices[@]}"; do
@@ -2431,6 +2498,7 @@ _jing_batch_verify_item_before_move() {
         mark_item "$matched" skipped changed
         return 1
     fi
+    [[ "$jing_interrupted" == false ]] || exit 130
     return 0
 }
 
@@ -2472,7 +2540,7 @@ batch_ready_leftovers() {
     local -a indices=()
     local -a _MOLE_TRASH_BATCH_SNAPSHOT_PATHS=() _MOLE_TRASH_BATCH_SNAPSHOT_PARENTS=()
     local -a _MOLE_TRASH_BATCH_SNAPSHOT_PARENT_IDS=() _MOLE_TRASH_BATCH_SNAPSHOT_TARGET_IDS=()
-    local -a _MOLE_TRASH_BATCH_MOVED_PATHS=()
+    _MOLE_TRASH_BATCH_MOVED_PATHS=()
     local jing_batch_absent="$absent_arg"
     local jing_batch_active=0
     local -a jing_batch_indices=()
@@ -2501,8 +2569,6 @@ batch_ready_leftovers() {
         rc=0
         stamp=$(mole_deletion_identity "$p") || rc=$?
         if mole_rc_timeout_or_signal "$rc"; then
-            [[ -z "${post_teardown_pid:-}" ]] || wait "$post_teardown_pid" 2>/dev/null || true
-            log_operation_session_end uninstall "$trashed_count" 0
             exit "$rc"
         fi
         if [[ $rc -ne 0 || "$stamp" != "${req_stamps[$idx]}" ||
@@ -2524,7 +2590,10 @@ batch_ready_leftovers() {
     jing_batch_indices=("${indices[@]}")
     jing_batch_active=1
     rc=0
+    begin_changes
+    jing_defer_signal=true
     _mole_move_to_trash_batch "${_MOLE_TRASH_BATCH_SNAPSHOT_PATHS[@]}" || rc=$?
+    resume_signals
     jing_batch_active=0
     jing_batch_indices=()
     _MOLE_TRASH_BATCH_SNAPSHOT_PATHS=() _MOLE_TRASH_BATCH_SNAPSHOT_PARENTS=()
@@ -2544,16 +2613,14 @@ batch_ready_leftovers() {
             done
         done
     fi
-    if mole_rc_timeout_or_signal "$rc"; then
-        [[ -z "${post_teardown_pid:-}" ]] || wait "$post_teardown_pid" 2>/dev/null || true
-        log_operation_session_end uninstall "$trashed_count" 0
+    # After a timeout the remaining items are checked and moved one by one.
+    if mole_rc_signal "$rc"; then
         exit "$rc"
     fi
     return 0
 }
 
 # 11. Collect remaining ready leftovers and sort shallow-before-deep.
-declare -a ready_leftovers=()
 i=0
 while [[ $i -lt ${#req_paths[@]} ]]; do
     if [[ $i -ne $app_req_index && -z "${item_status[$i]}" ]]; then
@@ -2566,7 +2633,8 @@ if [[ ${#ready_leftovers[@]} -gt 0 ]]; then
     # Authoritative pre-leftover app-state & sibling boundary gate.
     leftover_gate_reason=""
     if [[ "$remove_app" == true ]]; then
-        if [[ -e "$target_app" || -L "$target_app" ]]; then
+        if [[ ( "${item_status[$app_req_index]}" != trashed && "${item_status[$app_req_index]}" != uninstalled ) ||
+            -e "$target_app" || -L "$target_app" ]]; then
             leftover_gate_reason="changed"
         fi
     elif [[ "$trash_remnants" == true ]]; then
@@ -2582,7 +2650,6 @@ if [[ ${#ready_leftovers[@]} -gt 0 ]]; then
             keep_rc=0
             _batch_selected_app_plan_matches "$target_app" "$expected_app_stamp" "$expected_info_stamp" || keep_rc=$?
             if mole_rc_timeout_or_signal "$keep_rc"; then
-                MOLE_DRY_RUN=0 log_operation_session_end uninstall "$trashed_count" 0
                 exit "$keep_rc"
             elif [[ $keep_rc -ne 0 ]]; then
                 leftover_gate_reason="changed"
@@ -2595,9 +2662,7 @@ if [[ ${#ready_leftovers[@]} -gt 0 ]]; then
         _MOLE_UNINSTALL_SELECTOR_APP="$target_app" \
             _MOLE_UNINSTALL_SELECTED_SELECTOR="$expected_jetbrains_selector" \
             uninstall_live_bundle_has_other_install "$expected_bundle_id" "$target_app" || live_sib_rc=$?
-        if [[ $live_sib_rc -ge 128 ]]; then
-            [[ -z "${post_teardown_pid:-}" ]] || wait "$post_teardown_pid" 2>/dev/null || true
-            MOLE_DRY_RUN=0 log_operation_session_end uninstall "$trashed_count" 0
+        if mole_rc_signal "$live_sib_rc"; then
             exit "$live_sib_rc"
         elif [[ $live_sib_rc -ne 1 ]]; then
             leftover_gate_reason="shared"
@@ -2674,8 +2739,7 @@ if [[ ${#ready_leftovers[@]} -gt 0 ]]; then
                     _MOLE_UNINSTALL_SELECTOR_APP="$target_app" \
                         _MOLE_UNINSTALL_SELECTED_SELECTOR="$expected_jetbrains_selector" \
                         uninstall_live_bundle_has_other_install "$expected_bundle_id" "$target_app" || per_sib_rc=$?
-                    if [[ $per_sib_rc -ge 128 ]]; then
-                        MOLE_DRY_RUN=0 log_operation_session_end uninstall "$trashed_count" 0
+                    if mole_rc_signal "$per_sib_rc"; then
                         exit "$per_sib_rc"
                     elif [[ $per_sib_rc -ne 1 ]]; then
                         item_abort_reason="shared"
@@ -2707,21 +2771,19 @@ if [[ ${#ready_leftovers[@]} -gt 0 ]]; then
                     bo_stamp="" bo_sha="" bo_id_rc=0 bo_sha_rc=0
                     bo_stamp=$(mole_deletion_identity "$p" 2> /dev/null) || bo_id_rc=$?
                     if mole_rc_timeout_or_signal "$bo_id_rc"; then
-                        MOLE_DRY_RUN=0 log_operation_session_end uninstall "$trashed_count" 0
                         exit "$bo_id_rc"
                     fi
                     if [[ $bo_id_rc -eq 0 && "$bo_stamp" == "${req_stamps[$idx]}" ]]; then
                         bo_sha=$(mole_file_sha256 "$p" 2> /dev/null) || bo_sha_rc=$?
                         if mole_rc_timeout_or_signal "$bo_sha_rc"; then
-                            MOLE_DRY_RUN=0 log_operation_session_end uninstall "$trashed_count" 0
                             exit "$bo_sha_rc"
                         fi
                         if [[ $bo_sha_rc -eq 0 && "$bo_sha" == "${item_sha256[$idx]}" ]]; then
                             bo_rc=0
+                            begin_changes
                             run_with_timeout "$MOLE_TIMEOUT_MEDIUM_PROBE_SEC" \
                                 /bin/launchctl bootout system "$p" > /dev/null 2>&1 || bo_rc=$?
-                            if [[ $bo_rc -ge 128 ]]; then
-                                MOLE_DRY_RUN=0 log_operation_session_end uninstall "$trashed_count" 0
+                            if mole_rc_signal "$bo_rc"; then
                                 exit "$bo_rc"
                             fi
                         fi
@@ -2742,10 +2804,4 @@ if [[ ${#ready_leftovers[@]} -gt 0 ]]; then
     fi
 fi
 
-if [[ -n "$post_teardown_pid" ]]; then
-    wait "$post_teardown_pid" 2>/dev/null || true
-fi
-
-MOLE_DRY_RUN=0 log_operation_session_end uninstall "$trashed_count" 0
-emit_receipts
-exit 0
+finish_uninstall

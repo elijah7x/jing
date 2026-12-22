@@ -114,7 +114,9 @@ jing_preview_uninstall_app() {
     if [[ ${JING_PREVIEW_SKIP_SYSTEM:-0} == 1 ]]; then
         find_app_system_files() { return 0; }
     fi
-    MOLE_UNINSTALL_WITH_DATA=1
+    source "$(dirname "${BASH_SOURCE[0]}")/review.sh" || exit $?
+    local embedded="" embedded_loaded=false
+    MOLE_UNINSTALL_WITH_DATA=own
     app=$1
     [[ $app == /*.[aA][pP][pP] && -d "$app" && $app != *'|'* && $app != *[[:cntrl:]]* ]] || exit 64
     label=${app##*/}
@@ -235,7 +237,9 @@ jing_preview_uninstall_app() {
                 "$HOME/Library/Application Support/"*) kind=data ;;
                 *) kind=other ;;
             esac
-            if [[ $column == system || $file != "$HOME/"* ]]; then
+            # Mole also discovers per-user Darwin caches outside HOME.
+            if [[ $column == system || ( $file != "$HOME/"* &&
+                ! ${file%/*} =~ ^(/private)?/var/folders/[^/]+/[^/]+/[CT]$ ) ]]; then
                 kind=helper
                 if [[ $sibling != none ]]; then
                     policy=blocked reason=shared
@@ -246,9 +250,8 @@ jing_preview_uninstall_app() {
                 policy=blocked reason=shared
             elif _uninstall_disposable_leftover "$file"; then
                 policy=recommended reason=disposable
-            elif declare -F _uninstall_data_preselect_holdback >/dev/null 2>&1 &&
-                _uninstall_data_preselect_holdback "$file"; then
-                policy=review reason=personalData
+            else
+                jing_review_personal_data "$file" "$effective" "$app" || exit $?
             fi
             amount=unknown
             if [[ ${JING_PREVIEW_SKIP_SIZES:-0} != 1 ]] && ! mole_sizing_would_ask_for_app_data "$file"; then
@@ -287,6 +290,7 @@ case "${1:-}" in
 clean)
     if [[ "${2:-user}" == system ]]; then
         [[ $EUID -eq 0 ]] || exit 77
+        source "$mole_root/../../Engine/privileged.sh"
         _jing_mole_bin_dir="$mole_root/bin"
         _jing_mole_src_body="$(/usr/bin/awk '
             NR <= 15 && $0 == "if [[ \"$EUID\" -eq 0 ]]; then" { skip_euid = 1; next }
@@ -300,6 +304,7 @@ clean)
         ' "$mole_root/bin/clean.sh")"
         eval "$_jing_mole_src_body"
         unset _jing_mole_src_body _jing_mole_bin_dir
+        jing_privileged_overrides
         trap 'declare -F cleanup_temp_files > /dev/null 2>&1 && cleanup_temp_files 2> /dev/null || true' EXIT
         SYSTEM_CLEAN=true
         DRY_RUN=true

@@ -19,7 +19,7 @@ public struct InstallerScanner: Sendable {
     }
 
     private static let extensions: Set<String> = ["dmg", "pkg", "mpkg", "iso", "xip"]
-    private static let archiveExtensions = extensions.union(["app"])
+    private static let archiveExtensions: Set<String> = ["app", "pkg", "dmg", "xip"]
 
     private func installerZip(_ path: String, until deadline: TimeInterval) -> Bool {
         // Info-ZIP interprets wildcards even in parent directories. Use only

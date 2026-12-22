@@ -714,7 +714,10 @@ private struct StorageFixture {
     #expect(items.count == 3)
     #expect(items.allSatisfy { $0.kind == .iosBackup && $0.action == .revealInFinder })
     let named = try #require(items.first { $0.title == "My iPad 备份" })
-    #expect(named.guidance == "上次备份于 2025-07-09，可在访达设备管理中清理")
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: Bundle.main.preferredLocalizations.first ?? "en")
+    formatter.dateStyle = .medium
+    #expect(named.guidance == "上次备份于 \(formatter.string(from: date))，可在访达设备管理中清理")
     #expect(items.filter { $0.title == "iPhone / iPad 备份" && $0.guidance == "可在访达设备管理中清理" }.count == 2)
 }
 
@@ -809,4 +812,13 @@ private struct StorageFixture {
     let cloud = try #require(items.first { $0.kind == .iCloudDrive })
     #expect(cloud.bytes > 0)
     #expect(cloud.isPartial)
+}
+
+@Test func cleanScanIssuesSurviveMerging() throws {
+    var a = try clean(Data())
+    var b = try clean(Data())
+    #expect(a.issues.isEmpty)
+    a.issues = [.projectScan, .unreadable]
+    b.issues = [.appInventory, .unreadable, .processState, .whitelist]
+    #expect(a.merging(b).issues == Set(CleanScanIssue.allCases))
 }

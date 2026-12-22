@@ -34,8 +34,47 @@ final class CleanSwiftScannersTests: XCTestCase {
         }
 
         func purge() async -> [RawCleanRecord] {
-            await PurgeScanner(home: home).scan(customRoots: [projects])
+            await PurgeScanner(home: home) { _ in
+                (Data("p\(getpid())\nfcwd\nn/\n".utf8), Self.processTable)
+            }.scan(customRoots: [projects])
         }
+
+        static var processTable: Data { Data("\(getpid()) 1 test-runner\n".utf8) }
+
+        func report(snapshot: @escaping PurgeScanner.Snapshot) async -> (records: [RawCleanRecord], complete: Bool) {
+            let rules = MoleWhitelistStore.shared.snapshot(home: home)
+            return await PurgeScanner(home: home, snapshot: snapshot)
+                .scanReport(context: CleanScanContext(home: home, whitelist: rules), rules: rules)
+        }
+    }
+
+    func testSnapshotTimeoutFailsClosed() async throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        try f.projectFile("demo/package.json")
+        try f.projectFile("demo/dist/output", 1_200_000)
+        let report = await f.report { _ in nil }
+        XCTAssertFalse(report.complete)
+        XCTAssertTrue(report.records.isEmpty)
+    }
+
+    func testUnparsableSnapshotFailsClosed() async throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        try f.projectFile("demo/package.json")
+        try f.projectFile("demo/dist/output", 1_200_000)
+        let report = await f.report { _ in
+            (Data("p\(getpid())\nfcwd\nn/\ninvalid\n".utf8), Fixture.processTable)
+        }
+        XCTAssertFalse(report.complete)
+        XCTAssertTrue(report.records.isEmpty)
+    }
+
+    func testLsofWarningContinuations() {
+        let warning = "lsof: WARNING: can't stat() apfs file system /volume\n  Output may be incomplete.\n"
+        XCTAssertTrue(CleanDisk.acceptsLsofErrors(Data(warning.utf8)))
+        XCTAssertFalse(CleanDisk.acceptsLsofErrors(Data((warning + "lsof: unexpected").utf8)))
+        XCTAssertFalse(CleanDisk.acceptsLsofErrors(Data((warning + "\n  unexpected").utf8)))
     }
 
     func testPurgeTargetsAndSafety() async throws {
@@ -104,7 +143,8 @@ final class CleanSwiftScannersTests: XCTestCase {
                                                    withDestinationPath: f.home + "/Downloads/Image.DMG")
         try f.write("payload.pkg", 500)
         try f.write("notes.txt", 20)
-        for (name, input) in [("setup", "payload.pkg"), ("ordinary", "notes.txt")] {
+        try f.write("image.iso", 500)
+        for (name, input) in [("setup", "payload.pkg"), ("ordinary", "notes.txt"), ("iso-only", "image.iso")] {
             let zip = Process()
             zip.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
             zip.currentDirectoryURL = URL(fileURLWithPath: f.home)

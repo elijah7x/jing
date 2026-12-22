@@ -1,3 +1,22 @@
+# Called with the effective id and embedded-id cache local to jing_preview_uninstall_app.
+jing_review_personal_data() {
+    local file=$1 id=$2 app=$3 leaf own rc=0
+    policy=review reason=personalData
+    [[ "$id" =~ ^[A-Za-z0-9-]+(\.[A-Za-z0-9_-]+)+$ ]] || return 0
+    if ! _uninstall_own_identifier_data "$file" "$id" "$embedded"; then
+        [[ $embedded_loaded == false && -d "$app" ]] || return 0
+        mole_ascii_lowercase leaf "${file##*/}"
+        mole_ascii_lowercase own "$id"
+        [[ "$leaf" == "$own."?* ]] || return 0
+        embedded_loaded=true
+        embedded=$(_mole_uninstall_embedded_bundle_ids "$app" "$id" 2>/dev/null) || rc=$?
+        if mole_rc_signal "$rc"; then return "$rc"; fi
+        [[ $rc -eq 0 ]] || embedded=""
+        _uninstall_own_identifier_data "$file" "$id" "$embedded" || return 0
+    fi
+    if ! _uninstall_data_preselect_holdback "$file"; then policy=recommended; fi
+}
+
 # Sourced only after a successful user scan. Paths never come from user input.
 # Use Mole's Trash sink rather than the permanent sink used by mo clean.
 jing_allowed() {

@@ -57,7 +57,7 @@ private struct ZenArtPalette {
             cacheStroke: srgb(67, 124, 129),
             cacheText: srgb(41, 90, 96),
             personalStroke: srgb(206, 150, 68),
-            personalText: srgb(164, 114, 44),
+            personalText: srgb(126, 78, 14),
             hairline: srgb(138, 150, 164, 0.22),
             hairlineStrong: srgb(138, 150, 164, 0.30),
             etch: srgb(48, 68, 78),
@@ -84,9 +84,21 @@ private struct SumiBrushGeometry {
         }
     }
 
+    private struct OutlineKey: Hashable {
+        let scale: CGFloat
+        let offset: CGFloat
+        let hair: Int?
+    }
+
+    /// Outlines are pure functions of the sampled spine, so static strokes build each one only once.
+    private final class OutlineCache {
+        var paths: [OutlineKey: Path] = [:]
+    }
+
     private let samples: [Sample]
     private let width: CGFloat
     private let pressed: Bool
+    private let cache = OutlineCache()
 
     // The last few samples belong only to the loose hairs beyond the tip.
     private init(width: CGFloat, pressed: Bool, steps: Int, seed: CGFloat,
@@ -150,6 +162,14 @@ private struct SumiBrushGeometry {
     }
 
     private func outline(scale: CGFloat = 1, offset: CGFloat = 0, hair: Int? = nil) -> Path {
+        let key = OutlineKey(scale: scale, offset: offset, hair: hair)
+        if let cached = cache.paths[key] { return cached }
+        let path = buildOutline(scale: scale, offset: offset, hair: hair)
+        cache.paths[key] = path
+        return path
+    }
+
+    private func buildOutline(scale: CGFloat, offset: CGFloat, hair: Int?) -> Path {
         var path = Path()
         var reverse: [CGPoint] = []
         reverse.reserveCapacity(samples.count)
@@ -275,10 +295,10 @@ struct KaresansuiCleanHeroView: View {
 
         Group {
             if phase == .scanning && !reduceMotion {
-                TimelineView(.animation) { timeline in
+                JingAnimationTimeline { date in
                     renderComposition(
                         palette: palette,
-                        time: timeline.date.timeIntervalSinceReferenceDate
+                        time: date.timeIntervalSinceReferenceDate
                     )
                 }
             } else {
@@ -289,8 +309,7 @@ struct KaresansuiCleanHeroView: View {
         .onHover { isInside in
             hovered = isInside
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("净 · 流岚拂净")
+        .accessibilityHidden(true)
     }
 
     private var horizontalDissolveMask: LinearGradient {
@@ -464,7 +483,6 @@ struct SingingBowlUninstallHeroView: View {
     private let hasTrashedAlert: Bool
     private let isLoading: Bool
     @State private var loadingStartDate = Date()
-    private let onTapRing: (() -> Void)?
 
     @State private var ringStartDate: Date?
     @State private var ringStopTask: Task<Void, Never>?
@@ -472,10 +490,9 @@ struct SingingBowlUninstallHeroView: View {
 
     private static let ringDuration: TimeInterval = 1.5
 
-    init(hasTrashedAlert: Bool, isLoading: Bool = false, onTapRing: (() -> Void)? = nil) {
+    init(hasTrashedAlert: Bool, isLoading: Bool = false) {
         self.hasTrashedAlert = hasTrashedAlert
         self.isLoading = isLoading
-        self.onTapRing = onTapRing
     }
 
     var body: some View {
@@ -483,16 +500,16 @@ struct SingingBowlUninstallHeroView: View {
 
         Group {
             if isLoading && !reduceMotion {
-                TimelineView(.animation) { timeline in
-                    let elapsed = max(0, timeline.date.timeIntervalSince(loadingStartDate))
+                JingAnimationTimeline { date in
+                    let elapsed = max(0, date.timeIntervalSince(loadingStartDate))
                     waterMoonComposition(
                         palette: palette,
                         ringElapsed: elapsed.truncatingRemainder(dividingBy: Self.ringDuration)
                     )
                 }
             } else if let startDate = ringStartDate, !reduceMotion {
-                TimelineView(.animation) { timeline in
-                    let elapsed = max(0, timeline.date.timeIntervalSince(startDate))
+                JingAnimationTimeline { date in
+                    let elapsed = max(0, date.timeIntervalSince(startDate))
                     waterMoonComposition(palette: palette, ringElapsed: elapsed)
                 }
             } else {
@@ -517,13 +534,10 @@ struct SingingBowlUninstallHeroView: View {
             ringStopTask = nil
             ringStartDate = nil
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("静 · 水月归空")
-        .accessibilityAddTraits(.isButton)
+        .accessibilityHidden(true)
     }
 
     private func triggerRing() {
-        onTapRing?()
         guard !reduceMotion else { return }
 
         ringStopTask?.cancel()
@@ -642,34 +656,45 @@ struct SingingBowlUninstallHeroView: View {
         }
     }
 
+    private static let waterWash = SumiBrushGeometry.curve(
+        [(36, 129), (106, 115), (158, 139), (242, 124)], width: 19
+    )
+    private static let reflections: [SumiBrushGeometry] = {
+        let specs: [(CGFloat, CGFloat, CGFloat, CGFloat)] = [
+            (136, 113, 19, 2.9), (143, 119, 14, 2.3), (135, 125, 10, 1.9), (141, 133, 7, 1.5)
+        ]
+        return specs.map { x, y, span, width in
+            SumiBrushGeometry.curve([
+                (x - span, y), (x - span * 0.3, y - 1.8), (x + span * 0.6, y + 1.5), (x + span, y - 0.7)
+            ], width: width)
+        }
+    }()
+    private static let stillRings: [SumiBrushGeometry] = {
+        let specs: [(CGFloat, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat)] = [
+            (123, 50, 7, 162, 6, 1.85), (126, 82, 12, 201, 31, 1.53), (128, 114, 17, 135, -18, 1.21)
+        ]
+        return specs.map { y, rx, ry, start, end, width in
+            SumiBrushGeometry.arc(center: CGPoint(x: 140, y: y), rx: rx, ry: ry,
+                                  from: start, to: end, width: width)
+        }
+    }()
+
     private func drawWaterReflectionPlane(
         in ctx: inout GraphicsContext, palette: ZenArtPalette, ringElapsed: TimeInterval?
     ) {
         let pulse = ringPulseFactor(ringElapsed: ringElapsed)
-        SumiBrushGeometry.curve([(36, 129), (106, 115), (158, 139), (242, 124)], width: 19)
-            .wash(in: &ctx, color: palette.celadon.opacity(0.12 + pulse * 0.05))
+        Self.waterWash.wash(in: &ctx, color: palette.celadon.opacity(0.12 + pulse * 0.05))
 
-        let reflections: [(CGFloat, CGFloat, CGFloat, CGFloat)] = [
-            (136, 113, 19, 2.9), (143, 119, 14, 2.3), (135, 125, 10, 1.9), (141, 133, 7, 1.5)
-        ]
-        for (i, reflection) in reflections.enumerated() {
-            let (center, y, span, width) = reflection
+        for (i, reflection) in Self.reflections.enumerated() {
             let sway = sin((ringElapsed ?? 0) * 9 + Double(i)) * pulse
-            let x = center + CGFloat(sway * 6)
             let color = i == 1 ? palette.celadon : palette.mist
-            SumiBrushGeometry.curve([
-                (x - span, y), (x - span * 0.3, y - 1.8), (x + span * 0.6, y + 1.5), (x + span, y - 0.7)
-            ], width: width).wisp(in: &ctx, color: color.opacity(0.49 - 0.085 * Double(i)))
+            var shifted = ctx
+            shifted.translateBy(x: CGFloat(sway * 6), y: 0)
+            reflection.wisp(in: &shifted, color: color.opacity(0.49 - 0.085 * Double(i)))
         }
 
-        let rings: [(CGFloat, CGFloat, CGFloat, CGFloat, CGFloat)] = [
-            (123, 50, 7, 162, 6), (126, 82, 12, 201, 31), (128, 114, 17, 135, -18)
-        ]
-        for (i, ring) in rings.enumerated() {
-            let (y, rx, ry, start, end) = ring
-            SumiBrushGeometry.arc(center: CGPoint(x: 140, y: y), rx: rx, ry: ry,
-                                  from: start, to: end, width: 1.85 - CGFloat(i) * 0.32)
-                .wisp(in: &ctx, color: palette.mist.opacity(0.34 - 0.075 * Double(i)))
+        for (i, ring) in Self.stillRings.enumerated() {
+            ring.wisp(in: &ctx, color: palette.mist.opacity(0.34 - 0.075 * Double(i)))
         }
         guard let elapsed = ringElapsed else { return }
         for i in 0..<3 {
@@ -686,10 +711,19 @@ struct SingingBowlUninstallHeroView: View {
     }
 }
 
-// MARK: - Uninstall App Ripple Anatomy Diagram ('器 · 痕 · 私')
+// MARK: - Uninstall App Ripple Anatomy Diagram (应用 · 残留 · 资料)
 
 @MainActor
 struct AppRippleAnatomyDiagram: View {
+    static let size = CGSize(width: 184, height: 104)
+
+    private static let selectedCacheRing = SumiBrushGeometry.arc(
+        center: CGPoint(x: 72, y: 52), rx: 30.5, ry: 30.5, from: 312, to: -48, width: 2.0
+    )
+    private static let idleCacheRing = SumiBrushGeometry.arc(
+        center: CGPoint(x: 72, y: 52), rx: 30.5, ry: 30.5, from: 312, to: -48, width: 1.15
+    )
+
     @Environment(\.colorScheme) private var scheme
 
     private let appIcon: NSImage?
@@ -734,7 +768,7 @@ struct AppRippleAnatomyDiagram: View {
                 let center = CGPoint(x: 72, y: 52)
                 let inactiveHairline = palette.mist.opacity(scheme == .dark ? 0.18 : 0.22)
 
-                // Outer dashed ring: 私 (个人数据)
+                // Outer dashed ring: 资料 (个人资料)
                 if hasPersonal {
                     let personalGlow = Gradient(stops: [
                         .init(color: palette.personalStroke.opacity(0.0), location: 0.68),
@@ -756,7 +790,7 @@ struct AppRippleAnatomyDiagram: View {
                     style: StrokeStyle(lineWidth: hasPersonal ? 1.15 : 0.75, dash: [4, 3.5])
                 )
 
-                // Middle solid ring: 痕 (缓存与容器)
+                // Middle solid ring: 残留 (缓存与容器)
                 if hasCache {
                     let cacheGlow = Gradient(stops: [
                         .init(color: palette.cacheStroke.opacity(0.0), location: 0.48),
@@ -768,8 +802,7 @@ struct AppRippleAnatomyDiagram: View {
                         with: .radialGradient(cacheGlow, center: center, startRadius: 0, endRadius: 33)
                     )
                 }
-                SumiBrushGeometry.arc(center: center, rx: 30.5, ry: 30.5,
-                                      from: 312, to: -48, width: hasCache ? 2.0 : 1.15)
+                (hasCache ? Self.selectedCacheRing : Self.idleCacheRing)
                     .wisp(in: &ctx, color: hasCache ? palette.cacheStroke.opacity(0.88) : inactiveHairline,
                           echo: false)
 
@@ -788,42 +821,35 @@ struct AppRippleAnatomyDiagram: View {
                 }
             }
 
-            // Center 36x36 rounded app tile: 器 (本体)
+            // Center 36x36 rounded app tile: 应用 (本体)
             appTile
                 .frame(width: 36, height: 36)
                 .position(x: 72, y: 52)
 
-            // Crisp right-side Zen taxonomy legend (器 / 痕 / 私)
+            // Right-side legend, leading-aligned at x = 123
             legendRow(
-                label: "器",
+                label: String(localized: "应用"),
                 dotColor: appDimmed ? palette.hairlineStrong : JingTheme.inkSecondary(scheme),
-                dotOpacity: appDimmed ? 0.45 : 0.82,
-                textColor: JingTheme.inkSecondary(scheme),
-                textOpacity: appDimmed ? 0.45 : 0.88
+                textColor: appDimmed ? JingTheme.inkTertiary(scheme) : JingTheme.inkSecondary(scheme)
             )
-            .position(x: 136, y: 26)
+            .position(x: 153, y: 26)
 
             legendRow(
-                label: "痕",
+                label: String(localized: "残留"),
                 dotColor: hasCache ? palette.cacheStroke : palette.hairlineStrong,
-                dotOpacity: hasCache ? 1.0 : 0.42,
-                textColor: hasCache ? palette.cacheText : JingTheme.inkTertiary(scheme),
-                textOpacity: hasCache ? 1.0 : 0.52
+                textColor: hasCache ? palette.cacheText : JingTheme.inkTertiary(scheme)
             )
-            .position(x: 136, y: 52)
+            .position(x: 153, y: 52)
 
             legendRow(
-                label: "私",
+                label: String(localized: "资料"),
                 dotColor: hasPersonal ? palette.personalStroke : palette.hairlineStrong,
-                dotOpacity: hasPersonal ? 1.0 : 0.42,
-                textColor: hasPersonal ? palette.personalText : JingTheme.inkTertiary(scheme),
-                textOpacity: hasPersonal ? 1.0 : 0.52
+                textColor: hasPersonal ? palette.personalText : JingTheme.inkTertiary(scheme)
             )
-            .position(x: 136, y: 78)
+            .position(x: 153, y: 78)
         }
-        .frame(width: 156, height: 104)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("器与痕结构图")
+        .frame(width: Self.size.width, height: Self.size.height)
+        .accessibilityHidden(true)
     }
 
     @ViewBuilder
@@ -862,59 +888,18 @@ struct AppRippleAnatomyDiagram: View {
         .opacity(appDimmed ? 0.40 : 1.0)
     }
 
-    private func legendRow(
-        label: String,
-        dotColor: Color,
-        dotOpacity: Double,
-        textColor: Color,
-        textOpacity: Double
-    ) -> some View {
+    private func legendRow(label: String, dotColor: Color, textColor: Color) -> some View {
         HStack(spacing: 4.5) {
             Circle()
-                .fill(dotColor.opacity(dotOpacity))
+                .fill(dotColor)
                 .frame(width: 4.4, height: 4.4)
             Text(label)
-                .font(.system(size: 9.5, weight: .regular))
-                .foregroundStyle(textColor.opacity(textOpacity))
+                .font(.system(size: 10, weight: .regular))
+                .foregroundStyle(textColor)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
         }
-        .frame(width: 26, alignment: .leading)
-    }
-}
-
-// MARK: - Delicate Sidebar Glass Etching
-
-@MainActor
-struct SidebarZenEtchingView: View {
-    @Environment(\.colorScheme) private var scheme
-
-    private let page: JingPage
-
-    init(page: JingPage) {
-        self.page = page
-    }
-
-    var body: some View {
-        let palette = ZenArtPalette.resolve(scheme)
-
-        Canvas { ctx, size in
-            ctx.scaleBy(x: size.width / 112, y: size.height / 24)
-            SumiBrushGeometry.etching(in: &ctx, page: page, palette: palette)
-        }
-        .mask(
-            LinearGradient(
-                stops: [
-                    .init(color: .clear, location: 0.0),
-                    .init(color: .white, location: 0.18),
-                    .init(color: .white, location: 0.82),
-                    .init(color: .clear, location: 1.0)
-                ],
-                startPoint: .leading,
-                endPoint: .trailing
-            )
-        )
-        .frame(width: 184, height: 44)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+        .frame(width: 60, alignment: .leading)
     }
 }
 

@@ -57,6 +57,23 @@ final class AppInventoryScannerTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    func testInventoryCompleteness() async throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        try FileManager.default.removeItem(atPath: f.root)
+        let missing = await f.scan()
+        XCTAssertTrue(missing.isComplete)
+        let cached = await f.scanner.loadCached()
+        XCTAssertEqual(cached?.isComplete, false)
+
+        try f.mkdir(f.root)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: f.root)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: f.root) }
+        try XCTSkipIf(FileManager.default.isReadableFile(atPath: f.root), "Process can bypass permissions")
+        let unreadable = await f.scan()
+        XCTAssertFalse(unreadable.isComplete)
+    }
+
     func testWalkAndEligibility() async throws {
         let f = try Fixture()
         defer { f.remove() }

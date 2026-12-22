@@ -1,30 +1,234 @@
 import AppKit
+import QuartzCore
 import SwiftUI
 
+// MARK: - Window & Page Visibility Gating (60 FPS Cap · Pause When Hidden/Occluded)
+
+private struct HushwoodPageVisibleKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
+private struct HushwoodWindowVisibleKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
+private struct HushwoodHasWindowObserverKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var hushwoodPageVisible: Bool {
+        get { self[HushwoodPageVisibleKey.self] }
+        set { self[HushwoodPageVisibleKey.self] = newValue }
+    }
+
+    var hushwoodWindowVisible: Bool {
+        get { self[HushwoodWindowVisibleKey.self] }
+        set { self[HushwoodWindowVisibleKey.self] = newValue }
+    }
+
+    fileprivate var hushwoodHasWindowObserver: Bool {
+        get { self[HushwoodHasWindowObserverKey.self] }
+        set { self[HushwoodHasWindowObserverKey.self] = newValue }
+    }
+}
+
+@MainActor
+struct HushwoodWindowVisibilityObserver: NSViewRepresentable {
+    let onChange: @MainActor (Bool) -> Void
+
+    func makeNSView(context: Context) -> ProbeNSView {
+        let view = ProbeNSView()
+        view.onChange = onChange
+        return view
+    }
+
+    func updateNSView(_ nsView: ProbeNSView, context: Context) {
+        nsView.onChange = onChange
+        nsView.scheduleInitialReportIfNeeded()
+    }
+
+    static func dismantleNSView(_ nsView: ProbeNSView, coordinator: ()) {
+        nsView.teardownObservers()
+    }
+
+    @MainActor
+    final class ProbeNSView: NSView {
+        var onChange: (@MainActor (Bool) -> Void)?
+        private weak var observedWindow: NSWindow?
+        private var tokens: [NSObjectProtocol] = []
+        private var lastReported: Bool?
+        private var initialReportScheduled = false
+
+        override var acceptsFirstResponder: Bool { false }
+        override var canBecomeKeyView: Bool { false }
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            nil
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            rebuildObservers(for: window)
+            reportCurrentVisibility()
+        }
+
+        func scheduleInitialReportIfNeeded() {
+            guard lastReported == nil, !initialReportScheduled else { return }
+            initialReportScheduled = true
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.initialReportScheduled = false
+                self.reportCurrentVisibility()
+            }
+        }
+
+        func teardownObservers() {
+            let center = NotificationCenter.default
+            for token in tokens {
+                center.removeObserver(token)
+            }
+            tokens.removeAll()
+            observedWindow = nil
+        }
+
+        private func rebuildObservers(for newWindow: NSWindow?) {
+            guard observedWindow !== newWindow else { return }
+            teardownObservers()
+            observedWindow = newWindow
+            guard let newWindow else { return }
+
+            let center = NotificationCenter.default
+            let handler: @Sendable (Notification) -> Void = { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.reportCurrentVisibility()
+                }
+            }
+            tokens.append(
+                center.addObserver(
+                    forName: NSWindow.didChangeOcclusionStateNotification,
+                    object: newWindow,
+                    queue: .main,
+                    using: handler
+                )
+            )
+            tokens.append(
+                center.addObserver(
+                    forName: NSApplication.didHideNotification,
+                    object: nil,
+                    queue: .main,
+                    using: handler
+                )
+            )
+            tokens.append(
+                center.addObserver(
+                    forName: NSApplication.didUnhideNotification,
+                    object: nil,
+                    queue: .main,
+                    using: handler
+                )
+            )
+        }
+
+        private func reportCurrentVisibility() {
+            let visible: Bool
+            if let window {
+                visible = !NSApp.isHidden
+                    && window.isVisible
+                    && window.occlusionState.contains(.visible)
+            } else {
+                visible = false
+            }
+            guard lastReported != visible else { return }
+            lastReported = visible
+            onChange?(visible)
+        }
+    }
+}
+
+@MainActor
+private struct HushwoodWindowVisibilityModifier: ViewModifier {
+    @Environment(\.hushwoodHasWindowObserver) private var hasObserver
+    @State private var isWindowVisible = true
+
+    func body(content: Content) -> some View {
+        if hasObserver {
+            content
+        } else {
+            content
+                .environment(\.hushwoodWindowVisible, isWindowVisible)
+                .environment(\.hushwoodHasWindowObserver, true)
+                .background {
+                    HushwoodWindowVisibilityObserver { visible in
+                        guard isWindowVisible != visible else { return }
+                        var tx = Transaction(animation: nil)
+                        tx.disablesAnimations = true
+                        withTransaction(tx) {
+                            isWindowVisible = visible
+                        }
+                    }
+                    .frame(width: 0, height: 0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                }
+        }
+    }
+}
+
+extension View {
+    @MainActor
+    func observingHushwoodWindowVisibility() -> some View {
+        modifier(HushwoodWindowVisibilityModifier())
+    }
+}
+
 /// Borderless, transparent-ground hand-drawn ink & graphite pine valley sketch horizon.
-/// Renders once per quantized pixel size and color scheme into an offscreen NSImage with zero timers,
-/// animations, or idle CPU, letting Jing's translucent window backdrop shine directly through.
+/// Renders once per quantized pixel size and color scheme into an offscreen NSImage, pausing work
+/// when the window is hidden or occluded, when the page is not shown, or under Reduce Motion,
+/// with frame pacing capped at 60 FPS (`maxFrameInterval`).
 @MainActor
 struct HushwoodForestBackdrop: View {
+    /// Maximum frame cadence (60 FPS cap) for any Hushwood backdrop or colophon frame updates.
+    nonisolated static let maxFrameInterval: TimeInterval = 1.0 / 60.0
+
+    var isPageVisible: Bool = true
+
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.hushwoodPageVisible) private var envPageVisible
+    @Environment(\.hushwoodWindowVisible) private var isWindowVisible
+
+    private var isActive: Bool {
+        isPageVisible && envPageVisible && isWindowVisible
+    }
 
     var body: some View {
         GeometryReader { proxy in
             let size = proxy.size
             if size.width > 1, size.height > 1 {
-                let image = RenderCache.image(
-                    for: size,
-                    scale: max(1, displayScale),
-                    isDark: colorScheme == .dark
-                )
-                Image(nsImage: image)
-                    .resizable()
-                    .interpolation(.high)
-                    .frame(width: size.width, height: size.height)
-                    .accessibilityHidden(true)
+                let scale = max(1, displayScale)
+                let isDark = colorScheme == .dark
+                if let image = isActive
+                    ? RenderCache.image(for: size, scale: scale, isDark: isDark)
+                    : RenderCache.cachedImage(for: size, scale: scale, isDark: isDark) {
+                    Image(nsImage: image)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: size.width, height: size.height)
+                        .accessibilityHidden(true)
+                } else {
+                    Color.clear
+                }
             } else {
                 Color.clear
+            }
+        }
+        .observingHushwoodWindowVisibility()
+        .transaction { tx in
+            if !isActive || reduceMotion {
+                tx.animation = nil
+                tx.disablesAnimations = true
             }
         }
         .allowsHitTesting(false)
@@ -94,18 +298,28 @@ private enum RenderCache {
     private static var entries: [Key: NSImage] = [:]
     private static var order: [Key] = []
 
-    static func image(for size: CGSize, scale: CGFloat, isDark: Bool) -> NSImage {
+    private static func makeKey(for size: CGSize, scale: CGFloat, isDark: Bool) -> (key: Key, quantizedSize: CGSize) {
         let rawW = max(1, Int((size.width * scale).rounded()))
         let rawH = max(1, Int((size.height * scale).rounded()))
         let qW = max(pixelQuantum, ((rawW + pixelQuantum / 2) / pixelQuantum) * pixelQuantum)
         let qH = max(pixelQuantum, ((rawH + pixelQuantum / 2) / pixelQuantum) * pixelQuantum)
         let key = Key(pixelWidth: qW, pixelHeight: qH, isDark: isDark)
+        let quantizedSize = CGSize(width: CGFloat(qW) / scale, height: CGFloat(qH) / scale)
+        return (key, quantizedSize)
+    }
+
+    static func cachedImage(for size: CGSize, scale: CGFloat, isDark: Bool) -> NSImage? {
+        let (key, _) = makeKey(for: size, scale: scale, isDark: isDark)
+        return entries[key]
+    }
+
+    static func image(for size: CGSize, scale: CGFloat, isDark: Bool) -> NSImage {
+        let (key, quantizedSize) = makeKey(for: size, scale: scale, isDark: isDark)
 
         if let cached = entries[key] {
             return cached
         }
 
-        let quantizedSize = CGSize(width: CGFloat(qW) / scale, height: CGFloat(qH) / scale)
         let rendered = HushwoodForestBackdrop.renderImage(size: quantizedSize, scale: scale, isDark: isDark)
 
         if order.count >= maxEntries, let evicted = order.first {

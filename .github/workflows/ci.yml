@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    # GitHub-hosted Apple Silicon runner with macOS 26 and Xcode 26 (actions/runner-images macos-26).
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show Xcode and Swift versions
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Check shell script syntax
+        run: |
+          for file in bin/jing Engine/*.sh scripts/*.sh Tests/*.sh Vendor/Mole/bin/*.sh Vendor/Mole/lib/*/*.sh; do /bin/bash -n "$file" || exit 1; done
+
+      - name: Build and test JingCore Swift package
+        run: |
+          swift test --package-path Packages/JingCore
+          swift build --package-path Packages/JingCore
+
+      - name: Run isolated engine and selection regression tests
+        run: |
+          python3 Tests/engine.py
+          python3 Tests/selection_regression.py
+          python3 Tests/selected.py
+          python3 Tests/clean_interrupt.py
+          python3 Tests/uninstall_interrupt.py
+          /bin/bash Tests/uninstall.sh
+          /bin/bash Tests/privileged.sh
+
+      - name: Build unsigned Debug app
+        run: |
+          xcodebuild \
+            -project Jing.xcodeproj \
+            -scheme Jing \
+            -configuration Debug \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build

@@ -22,8 +22,9 @@ Options:
                            artifact root) and exit 0 without building.
   --skip-notarize          Build, sign, and create/sign the ULMO DMG locally without calling
                            notarytool, stapler, or spctl.
-  --no-wait                Submit the signed DMG for notarization without waiting, save the
-                           submission receipt, and print follow-up commands.
+  --no-wait                Submit the signed app archive for notarization without waiting,
+                           save the submission receipt, and print follow-up commands (the
+                           DMG is not created yet).
   --allow-dirty            Bypass the clean Git working tree check.
   --install                After notarization and stapling succeed, back up any existing
                            /Applications/Jing.app and atomically install the notarized+stapled
@@ -367,6 +368,30 @@ PY
 )"
 IFS=$'\t' read -r expected_bundle_id version build_number <<< "$project_meta"
 
+# Preflight (3b): Validate HEAD version tag against MARKETING_VERSION.
+expected_tag="v${version}"
+head_tags_raw="$(git -C "$repo_root" tag --points-at HEAD 2>/dev/null || true)"
+has_any_tag=0
+has_v_tag=0
+while IFS= read -r tag; do
+    if [[ -z "$tag" ]]; then
+        continue
+    fi
+    has_any_tag=1
+    if [[ "$tag" == v* ]]; then
+        has_v_tag=1
+        if [[ "$tag" != "$expected_tag" ]]; then
+            echo "ERROR: HEAD tag '$tag' does not match expected '$expected_tag' (MARKETING_VERSION=$version)." >&2
+            exit 1
+        fi
+    fi
+done <<< "$head_tags_raw"
+if [[ "$has_any_tag" -eq 0 ]]; then
+    echo "WARNING: HEAD has no Git tag (expected '$expected_tag' for a tagged release)." >&2
+elif [[ "$has_v_tag" -eq 0 ]]; then
+    echo "WARNING: HEAD has no 'v*' Git tag (expected '$expected_tag' for a tagged release)." >&2
+fi
+
 # Preflight (4): Verify Jing/Jing.entitlements exists.
 if [[ ! -f "$entitlements_path" || ! -s "$entitlements_path" ]]; then
     echo "ERROR: Entitlements file missing or empty: $entitlements_path" >&2
@@ -472,6 +497,15 @@ mkdir -p "$release_dir"
 
 echo "==> Generating Xcode project via xcodegen"
 (cd "$repo_root" && xcodegen generate --quiet)
+
+if [[ "$allow_dirty" -ne 1 ]]; then
+    post_gen_dirty="$(git -C "$repo_root" status --porcelain --untracked-files=no)"
+    if [[ -n "$post_gen_dirty" ]]; then
+        echo "ERROR: Tracked files changed after 'xcodegen generate'; commit the regenerated project before releasing (or pass --allow-dirty / set JING_ALLOW_DIRTY=1):" >&2
+        printf '%s\n' "$post_gen_dirty" >&2
+        exit 1
+    fi
+fi
 
 echo "==> Building Jing $version (build $build_number, arm64, Release, team $team_id)"
 xcodebuild \

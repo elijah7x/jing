@@ -44,7 +44,7 @@ final class JingPreferences {
     private static let backdropOpacityKey = "windowBackdropOpacity"
     private static let autoUpdateKey = "autoUpdateEnabled"
 
-    /// Silently check on launch and periodically; install automatically when idle.
+    /// Check for updates on launch and periodically. This never installs anything by itself.
     var autoUpdateEnabled: Bool {
         didSet {
             UserDefaults.standard.set(autoUpdateEnabled, forKey: Self.autoUpdateKey)
@@ -271,12 +271,16 @@ struct JingWindowBackdropView: View {
             shape
                 .fill(.clear)
                 .glassEffect(in: shape)
-                .materialActiveAppearance(.active)
+                .materialActiveAppearance(.matchWindow)
                 .overlay {
                     shape.fill(JingTheme.backdropVeil(scheme, opacity: t))
                 }
         } else {
-            BehindWindowBlurView(material: .hudWindow, blendingMode: .behindWindow)
+            BehindWindowBlurView(
+                material: .hudWindow,
+                blendingMode: .behindWindow,
+                state: .followsWindowActiveState
+            )
                 .overlay {
                     JingTheme.backdropVeil(scheme, opacity: t)
                 }
@@ -288,20 +292,24 @@ struct JingWindowBackdropView: View {
 struct BehindWindowBlurView: NSViewRepresentable {
     let material: NSVisualEffectView.Material
     let blendingMode: NSVisualEffectView.BlendingMode
+    /// Floating panels stay `.active`; the main window follows its own active state.
+    let state: NSVisualEffectView.State
 
     init(
         material: NSVisualEffectView.Material = .underWindowBackground,
-        blendingMode: NSVisualEffectView.BlendingMode = .behindWindow
+        blendingMode: NSVisualEffectView.BlendingMode = .behindWindow,
+        state: NSVisualEffectView.State = .active
     ) {
         self.material = material
         self.blendingMode = blendingMode
+        self.state = state
     }
 
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
         view.material = material
         view.blendingMode = blendingMode
-        view.state = .active
+        view.state = state
         return view
     }
 
@@ -312,8 +320,8 @@ struct BehindWindowBlurView: NSViewRepresentable {
         if nsView.blendingMode != blendingMode {
             nsView.blendingMode = blendingMode
         }
-        if nsView.state != .active {
-            nsView.state = .active
+        if nsView.state != state {
+            nsView.state = state
         }
     }
 
@@ -358,6 +366,76 @@ struct WindowDragHandleView: NSViewRepresentable {
     }
 }
 
+// MARK: - Visibility-Aware Animation Timeline
+
+/// Drives decorative motion at no more than 60 frames per second, and stops completely while the
+/// window is minimized or fully covered, or the app is hidden.
+@MainActor
+struct JingAnimationTimeline<Content: View>: View {
+    private let content: (Date) -> Content
+    @State private var windowVisible = true
+
+    init(@ViewBuilder content: @escaping (Date) -> Content) {
+        self.content = content
+    }
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !windowVisible)) { timeline in
+            content(timeline.date)
+        }
+        .background(JingWindowVisibilityProbe { windowVisible = $0 })
+    }
+}
+
+@MainActor
+private struct JingWindowVisibilityProbe: NSViewRepresentable {
+    let onChange: @MainActor (Bool) -> Void
+
+    func makeNSView(context: Context) -> ProbeView {
+        let view = ProbeView()
+        view.onChange = onChange
+        return view
+    }
+
+    func updateNSView(_ nsView: ProbeView, context: Context) {
+        nsView.onChange = onChange
+    }
+
+    @MainActor
+    final class ProbeView: NSView {
+        var onChange: (@MainActor (Bool) -> Void)?
+        private var lastReported = true
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            let center = NotificationCenter.default
+            center.removeObserver(self)
+            guard let window else { return }
+            center.addObserver(self, selector: #selector(visibilityChanged),
+                               name: NSWindow.didChangeOcclusionStateNotification, object: window)
+            center.addObserver(self, selector: #selector(visibilityChanged),
+                               name: NSApplication.didHideNotification, object: nil)
+            center.addObserver(self, selector: #selector(visibilityChanged),
+                               name: NSApplication.didUnhideNotification, object: nil)
+            visibilityChanged()
+        }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        @objc private func visibilityChanged() {
+            guard let window else { return }
+            let visible = window.occlusionState.contains(.visible) && !NSApp.isHidden
+            guard visible != lastReported else { return }
+            lastReported = visible
+            // Deferred: this can fire while SwiftUI is still updating the view tree.
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.onChange?(self.lastReported)
+            }
+        }
+    }
+}
+
 // MARK: - Tivano Clear-Glass Theme Tokens
 
 enum JingTheme {
@@ -370,11 +448,12 @@ enum JingTheme {
     }
 
     static func inkSecondary(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? srgb(184, 196, 210, 0.84) : srgb(72, 86, 102, 0.88)
+        scheme == .dark ? srgb(194, 205, 218, 0.90) : srgb(60, 74, 90, 0.92)
     }
 
+    /// Quietest text tone. Keeps at least 4.5:1 on trays, hovered rows and selected rows; never dim it further.
     static func inkTertiary(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? srgb(150, 164, 180, 0.68) : srgb(100, 114, 130, 0.80)
+        scheme == .dark ? srgb(168, 181, 196, 0.86) : srgb(80, 93, 109, 0.93)
     }
 
     static func inkControlFill(_ scheme: ColorScheme) -> Color {
@@ -426,7 +505,7 @@ enum JingTheme {
     }
 
     static func amberText(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? srgb(240, 194, 122, 0.90) : srgb(154, 102, 32, 0.88)
+        scheme == .dark ? srgb(240, 194, 122, 0.92) : srgb(126, 78, 14, 0.96)
     }
 
     static func statusSuccess(_ scheme: ColorScheme) -> Color {
@@ -659,13 +738,15 @@ enum JingTheme {
         scheme == .dark ? srgb(255, 160, 160, 0.92) : srgb(176, 46, 46, 0.90)
     }
 
-    fileprivate static func dangerSolidHoverFill(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? srgb(218, 86, 86, 0.94) : srgb(178, 52, 52, 0.92)
+    /// Opaque so white text keeps at least 4.5:1 whatever lies behind the button.
+    fileprivate static func dangerSolidFill(_ scheme: ColorScheme, hovered: Bool) -> Color {
+        if scheme == .dark {
+            return hovered ? srgb(180, 50, 50) : srgb(196, 62, 62)
+        }
+        return hovered ? srgb(160, 42, 42) : srgb(178, 52, 52)
     }
 
-    fileprivate static func dangerSolidHoverText(_ scheme: ColorScheme) -> Color {
-        srgb(252, 248, 248, 0.98)
-    }
+    fileprivate static let dangerSolidText: Color = .white
 
     fileprivate static func segTrack(_ scheme: ColorScheme) -> Color {
         scheme == .dark ? Color.white.opacity(0.055) : srgb(36, 54, 74, 0.045)
@@ -677,10 +758,6 @@ enum JingTheme {
 
     fileprivate static func segActiveRim(_ scheme: ColorScheme) -> Color {
         scheme == .dark ? Color.white.opacity(0.11) : srgb(36, 54, 74, 0.055)
-    }
-
-    fileprivate static func switchOffTrack(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color.white.opacity(0.14) : srgb(36, 54, 74, 0.13)
     }
 }
 
@@ -936,14 +1013,17 @@ struct JingDestructiveHoverButton: View {
     private let systemImage: String?
     private let scale: JingButtonScale
     private let prominent: Bool
+    private let irreversible: Bool
     private let disabled: Bool
     private let action: () -> Void
 
+    /// - Parameter irreversible: The action cannot be undone, so the button is solid red at rest as well.
     init(
         _ title: String,
         systemImage: String? = nil,
         scale: JingButtonScale = .large,
         prominent: Bool = false,
+        irreversible: Bool = false,
         disabled: Bool = false,
         action: @escaping () -> Void
     ) {
@@ -951,6 +1031,7 @@ struct JingDestructiveHoverButton: View {
         self.systemImage = systemImage
         self.scale = scale
         self.prominent = prominent
+        self.irreversible = irreversible
         self.disabled = disabled
         self.action = action
     }
@@ -959,35 +1040,38 @@ struct JingDestructiveHoverButton: View {
         hovered && !disabled
     }
 
+    private var solid: Bool { prominent || irreversible }
+    private var showsSolidRed: Bool { irreversible || (prominent && activeHover) }
+
     var body: some View {
         Button(action: action) {
             HStack(spacing: scale.contentSpacing) {
                 if let systemImage {
                     Image(systemName: systemImage)
-                        .font(.system(size: scale.iconSize, weight: prominent ? .medium : .regular))
+                        .font(.system(size: scale.iconSize, weight: solid ? .medium : .regular))
                 }
                 Text(title)
-                    .font(.system(size: scale.fontSize, weight: prominent ? .medium : .regular))
+                    .font(.system(size: scale.fontSize, weight: solid ? .medium : .regular))
                     .lineLimit(1)
             }
             .foregroundStyle(foregroundColor)
             .padding(.horizontal, scale.horizontalPadding)
             .frame(height: scale.height)
             .background {
-                if prominent {
+                if solid {
                     Capsule()
                         .fill(
-                            activeHover
-                                ? JingTheme.dangerSolidHoverFill(scheme)
+                            showsSolidRed
+                                ? JingTheme.dangerSolidFill(scheme, hovered: activeHover)
                                 : JingTheme.prominentFill(scheme, hovered: false)
                         )
                         .overlay(
                             Capsule()
                                 .strokeBorder(
-                                    activeHover
+                                    showsSolidRed
                                         ? JingTheme.dangerHoverBorder(scheme)
                                         : JingTheme.prominentBorder(scheme),
-                                    lineWidth: activeHover ? 1 : 0.5
+                                    lineWidth: showsSolidRed ? 1 : 0.5
                                 )
                         )
                         .shadow(
@@ -1014,7 +1098,7 @@ struct JingDestructiveHoverButton: View {
                         )
                 }
             }
-            .offset(y: prominent && activeHover && !reduceMotion ? -0.5 : 0)
+            .offset(y: solid && activeHover && !reduceMotion ? -0.5 : 0)
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -1028,9 +1112,9 @@ struct JingDestructiveHoverButton: View {
     }
 
     private var foregroundColor: Color {
-        if prominent {
-            return activeHover
-                ? JingTheme.dangerSolidHoverText(scheme)
+        if solid {
+            return showsSolidRed
+                ? JingTheme.dangerSolidText
                 : JingTheme.prominentForeground(scheme)
         }
         return activeHover
@@ -1124,6 +1208,7 @@ struct JingSegmentedPicker<Option: Hashable>: View {
                 .buttonStyle(.plain)
                 .disabled(isDisabled)
                 .opacity(isDisabled ? 0.38 : 1.0)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
                 .onHover { inside in
                     if inside {
                         hoveredOption = option
@@ -1142,63 +1227,6 @@ struct JingSegmentedPicker<Option: Hashable>: View {
             Capsule()
                 .strokeBorder(JingTheme.hairline(scheme), lineWidth: 0.5)
         )
-    }
-}
-
-// MARK: - Compact 28x16 Capsule Switch
-
-@MainActor
-struct JingSwitch: View {
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    @Binding private var isOn: Bool
-    private let accessibilityLabel: String
-
-    init(isOn: Binding<Bool>, accessibilityLabel: String) {
-        self._isOn = isOn
-        self.accessibilityLabel = accessibilityLabel
-    }
-
-    var body: some View {
-        Button {
-            if reduceMotion {
-                isOn.toggle()
-            } else {
-                withAnimation(.easeOut(duration: 0.18)) {
-                    isOn.toggle()
-                }
-            }
-        } label: {
-            ZStack(alignment: isOn ? .trailing : .leading) {
-                Capsule()
-                    .fill(isOn ? JingTheme.inkControlFill(scheme) : JingTheme.switchOffTrack(scheme))
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(
-                                isOn ? Color.white.opacity(0.16) : JingTheme.hairline(scheme),
-                                lineWidth: 0.5
-                            )
-                    )
-
-                Circle()
-                    .fill(isOn && scheme == .dark ? JingTheme.inkControlForeground(scheme) : Color.white)
-                    .frame(width: 12, height: 12)
-                    .shadow(
-                        color: Color.black.opacity(isOn && scheme == .dark ? 0.14 : 0.22),
-                        radius: 1.5,
-                        x: 0,
-                        y: 0.8
-                    )
-                    .padding(2)
-            }
-            .frame(width: 28, height: 16)
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(accessibilityLabel)
-        .accessibilityValue(isOn ? "已开启" : "已关闭")
-        .accessibilityAddTraits(.isButton)
     }
 }
 
@@ -1228,6 +1256,7 @@ struct JingTag: View {
             .font(JingType.micro)
             .monospacedDigit()
             .lineLimit(1)
+            .minimumScaleFactor(0.85)
             .foregroundStyle(foregroundColor)
             .padding(.horizontal, 7)
             .frame(height: 20)
@@ -1271,17 +1300,68 @@ struct ZenBrushCitationButton: View {
 
     private let text: String
     @State private var hovering = false
+    /// Opened by click, Space or VoiceOver, so the note never depends on a pointer.
+    @State private var pinned = false
+    @FocusState private var focused: Bool
+
+    private static let ensoPath = ensoBrushPath()
+    private static let wispPath = ensoDryWispPath()
+    private static let teardropPath = citationTeardropPath()
 
     init(_ text: String) {
         self.text = text
     }
 
-    var body: some View {
-        let restInk = JingTheme.inkSecondary(scheme).opacity(0.62)
-        let activeInk = JingTheme.inkPrimary(scheme)
-        let glyphInk = hovering ? activeInk : restInk
+    private var isOpen: Bool { hovering || pinned }
 
-        ZStack {
+    private func animate(_ updates: () -> Void) {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15), updates)
+    }
+
+    var body: some View {
+        Button {
+            animate { pinned.toggle() }
+        } label: {
+            glyph
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("说明")
+        .accessibilityValue(text)
+        .focused($focused)
+        .onHover { isInside in
+            animate {
+                hovering = isInside
+                if !isInside && !focused { pinned = false }
+            }
+        }
+        .onChange(of: focused) { _, isFocused in
+            if !isFocused { animate { pinned = false } }
+        }
+        .onExitCommand {
+            animate { pinned = false }
+        }
+        .overlay(alignment: .bottom) {
+            if isOpen {
+                annotationSlip
+                    .offset(y: -26)
+                    .allowsHitTesting(false)
+                    .transition(
+                        reduceMotion
+                            ? .opacity
+                            : .opacity.combined(with: .offset(y: 4))
+                    )
+                    .zIndex(200)
+                    .accessibilityHidden(true)
+            }
+        }
+        .zIndex(isOpen ? 200 : 0)
+    }
+
+    private var glyph: some View {
+        let activeInk = JingTheme.inkPrimary(scheme)
+        let glyphInk = isOpen ? activeInk : JingTheme.inkTertiary(scheme)
+
+        return ZStack {
             // Subtle ink-wash halo on hover
             Circle()
                 .fill(
@@ -1296,7 +1376,7 @@ struct ZenBrushCitationButton: View {
                     )
                 )
                 .frame(width: 22, height: 22)
-                .opacity(hovering ? 1 : 0)
+                .opacity(isOpen ? 1 : 0)
 
             Canvas { ctx, size in
                 let sx = size.width / 18.0
@@ -1304,51 +1384,22 @@ struct ZenBrushCitationButton: View {
                 ctx.scaleBy(x: sx, y: sy)
 
                 // Organic variable-pressure open Enso brush ring (~55 deg breathing gap)
-                let enso = Self.ensoBrushPath()
-                ctx.fill(enso, with: .color(glyphInk))
+                ctx.fill(Self.ensoPath, with: .color(glyphInk))
 
                 // Delicate dry-brush wisp trailing the Enso tail
-                let wisp = Self.ensoDryWispPath()
                 ctx.stroke(
-                    wisp,
+                    Self.wispPath,
                     with: .color(glyphInk.opacity(0.42)),
                     style: StrokeStyle(lineWidth: 0.45, lineCap: .round)
                 )
 
                 // Hand-dabbed off-center calligraphy ink teardrop dot ('注')
-                let dot = Self.citationTeardropPath()
-                ctx.fill(dot, with: .color(glyphInk.opacity(hovering ? 0.96 : 0.88)))
+                ctx.fill(Self.teardropPath, with: .color(glyphInk.opacity(isOpen ? 0.96 : 0.88)))
             }
             .frame(width: 18, height: 18)
         }
         .frame(width: 22, height: 22)
         .contentShape(Circle())
-        .onHover { isInside in
-            if reduceMotion {
-                hovering = isInside
-            } else {
-                withAnimation(.easeOut(duration: 0.15)) {
-                    hovering = isInside
-                }
-            }
-        }
-        .overlay(alignment: .bottom) {
-            if hovering {
-                annotationSlip
-                    .offset(y: -26)
-                    .allowsHitTesting(false)
-                    .transition(
-                        reduceMotion
-                            ? .opacity
-                            : .opacity.combined(with: .offset(y: 4))
-                    )
-                    .zIndex(200)
-            }
-        }
-        .zIndex(hovering ? 200 : 0)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("引注说明")
-        .accessibilityValue(text)
     }
 
     private var annotationSlip: some View {
@@ -1559,6 +1610,7 @@ struct FloatingZenDock: View {
     private let onSelectPage: (JingPage) -> Void
     private let settingsActive: Bool
     private let settingsAlert: Bool
+    private let updateAvailable: Bool
     private let onToggleSettings: () -> Void
 
     @State private var hoveredPage: JingPage?
@@ -1572,6 +1624,7 @@ struct FloatingZenDock: View {
         navigationDisabled: Bool = false,
         settingsActive: Bool = false,
         settingsAlert: Bool = false,
+        updateAvailable: Bool = false,
         onSelectPage: @escaping (JingPage) -> Void,
         onToggleSettings: @escaping () -> Void = {}
     ) {
@@ -1580,6 +1633,7 @@ struct FloatingZenDock: View {
         self.navigationDisabled = navigationDisabled
         self.settingsActive = settingsActive
         self.settingsAlert = settingsAlert
+        self.updateAvailable = updateAvailable
         self.onSelectPage = onSelectPage
         self.onToggleSettings = onToggleSettings
     }
@@ -1593,8 +1647,8 @@ struct FloatingZenDock: View {
     var body: some View {
         HStack(spacing: 8) {
             HStack(spacing: 2) {
-                pageButton(page: .clean, title: "清理", showAlertDot: false)
-                pageButton(page: .uninstall, title: "卸载", showAlertDot: hasTrashedAlert)
+                pageButton(page: .clean, title: String(localized: "清理"), showAlertDot: false)
+                pageButton(page: .uninstall, title: String(localized: "卸载"), showAlertDot: hasTrashedAlert)
             }
             .animation(
                 reduceMotion ? nil : .timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.22),
@@ -1620,6 +1674,11 @@ struct FloatingZenDock: View {
             )
     }
 
+    private var settingsHelp: String {
+        if updateAvailable { return String(localized: "设置 · 有新版本可更新 (⌘,)") }
+        return settingsAlert ? String(localized: "设置 · 有权限未开启 (⌘,)") : String(localized: "设置 (⌘,)")
+    }
+
     // MARK: Settings Bead (same height and surface as the page dock)
 
     private var settingsButton: some View {
@@ -1642,7 +1701,7 @@ struct FloatingZenDock: View {
                 .frame(width: Self.height, height: Self.height)
                 .background(dockSurface(Circle()))
                 .overlay(alignment: .topTrailing) {
-                    if settingsAlert {
+                    if settingsAlert || updateAvailable {
                         Circle()
                             .fill(amberBeadColor)
                             .frame(width: 6, height: 6)
@@ -1654,8 +1713,9 @@ struct FloatingZenDock: View {
         .buttonStyle(.plain)
         .onHover { gearHovered = $0 }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: gearHovered)
-        .help(settingsActive ? "返回 (Esc)" : (settingsAlert ? "设置 · 有权限未开启 (⌘,)" : "设置 (⌘,)"))
-        .accessibilityLabel(settingsActive ? "关闭设置" : "打开设置")
+        .help(settingsActive ? String(localized: "返回 (Esc)") : settingsHelp)
+        .accessibilityLabel(settingsActive ? String(localized: "关闭设置") : String(localized: "打开设置"))
+        .accessibilityValue(updateAvailable ? String(localized: "有新版本可更新") : (settingsAlert ? String(localized: "有权限未开启") : ""))
     }
 
     // MARK: Page Switch Segment
@@ -1679,6 +1739,7 @@ struct FloatingZenDock: View {
                 Text(title)
                     .font(.system(size: 12.5, weight: isActive ? .medium : .regular))
                     .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .foregroundStyle(
                         (isActive || isHovered)
                             ? JingTheme.inkPrimary(scheme)
@@ -1825,8 +1886,8 @@ struct ZenInkSweepIndicator: View {
                 .frame(width: trackWidth, height: 2.0)
                 .clipShape(Capsule())
             } else {
-                TimelineView(.animation) { timeline in
-                    let raw = timeline.date.timeIntervalSinceReferenceDate
+                JingAnimationTimeline { date in
+                    let raw = date.timeIntervalSinceReferenceDate
                         .truncatingRemainder(dividingBy: 4.0)
                     let u = (raw >= 0 ? raw : raw + 4.0) / 4.0
                     let streakWidth = trackWidth * 0.44
@@ -1906,8 +1967,8 @@ struct ZenInkRippleSpinner: View {
                     )
                 }
             } else {
-                TimelineView(.animation) { timeline in
-                    let rawPhase = (timeline.date.timeIntervalSinceReferenceDate / 3.0)
+                JingAnimationTimeline { date in
+                    let rawPhase = (date.timeIntervalSinceReferenceDate / 3.0)
                         .truncatingRemainder(dividingBy: 1.0)
                     let phase = rawPhase >= 0 ? rawPhase : rawPhase + 1.0
 

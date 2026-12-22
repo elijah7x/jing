@@ -11,7 +11,7 @@ public enum MoleWhitelist: Sendable {
         public var errorDescription: String? {
             switch self {
             case .invalidPath(let path):
-                return "路径无法写入共享保护清单：\(path)"
+                return String(localized: "路径无法写入共享保护清单：\(path)")
             }
         }
     }
@@ -31,6 +31,13 @@ public enum MoleWhitelist: Sendable {
         public let globPatterns: [String]
         /// True when the whitelist file exists (or is a broken symlink) but cannot be read safely.
         public let protectsEverything: Bool
+        private let foldedPaths: Set<String>
+        private let preparedPatterns: [PreparedPattern]
+
+        private enum PreparedPattern: Sendable, Equatable {
+            case prefix(String)
+            case segments([String])
+        }
 
         public init(
             userExactPaths: Set<String>,
@@ -44,6 +51,19 @@ public enum MoleWhitelist: Sendable {
             self.exactPaths = exactPaths
             self.globPatterns = globPatterns
             self.protectsEverything = protectsEverything
+            foldedPaths = Set(exactPaths.map(MoleWhitelist.asciiLowercased))
+            preparedPatterns = globPatterns.compactMap { raw in
+                let clean = MoleWhitelist.normalizeTargetPath(MoleWhitelist.unescapeSlashes(raw))
+                guard !clean.isEmpty else { return nil }
+                if clean.hasSuffix("*"), !clean.contains("\\"),
+                   !clean.dropLast().contains(where: { $0 == "*" || $0 == "?" || $0 == "[" }) {
+                    return .prefix(MoleWhitelist.asciiLowercased(String(clean.dropLast())))
+                }
+                return .segments(clean.split(separator: "/").map { part in
+                    let value = MoleWhitelist.escapeUnclosedBrackets(String(part))
+                    return MoleWhitelist.hasUnescapedBracket(value) ? value : MoleWhitelist.asciiLowercased(value)
+                })
+            }
         }
 
         public func protects(_ rawPath: String) -> Bool {
@@ -52,8 +72,7 @@ public enum MoleWhitelist: Sendable {
             if protectsEverything { return true }
             let foldedTarget = MoleWhitelist.asciiLowercased(target)
 
-            for exact in exactPaths {
-                let foldedExact = MoleWhitelist.asciiLowercased(exact)
+            for foldedExact in foldedPaths {
                 if foldedTarget == foldedExact ||
                     foldedTarget.hasPrefix(foldedExact == "/" ? "/" : foldedExact + "/") ||
                     foldedExact.hasPrefix(foldedTarget == "/" ? "/" : foldedTarget + "/") {
@@ -61,9 +80,16 @@ public enum MoleWhitelist: Sendable {
                 }
             }
 
-            for pattern in globPatterns {
-                if MoleWhitelist.globPatternProtects(target: target, foldedTarget: foldedTarget, pattern: pattern) {
-                    return true
+            let ancestor = foldedTarget == "/" ? "/" : foldedTarget + "/"
+            var segments: [String]?
+            for pattern in preparedPatterns {
+                switch pattern {
+                case .prefix(let prefix):
+                    if foldedTarget.hasPrefix(prefix) || prefix.hasPrefix(ancestor) { return true }
+                case .segments(let parts):
+                    let targetParts = segments ?? target.split(separator: "/").map(String.init)
+                    segments = targetParts
+                    if targetParts.isEmpty || MoleWhitelist.segmentsOverlap(targetParts, parts) { return true }
                 }
             }
             return false
@@ -515,34 +541,6 @@ public enum MoleWhitelist: Sendable {
         return output
     }
 
-    private static func globPatternProtects(target: String, foldedTarget: String, pattern: String) -> Bool {
-        let cleanPattern = normalizeTargetPath(unescapeSlashes(pattern))
-        guard !cleanPattern.isEmpty else { return false }
-
-        // Fast literal prefix check for single trailing `*` without escapes (common in defaults).
-        if cleanPattern.hasSuffix("*"), !cleanPattern.contains("\\") {
-            let prefixRaw = String(cleanPattern.dropLast())
-            if !prefixRaw.contains(where: { $0 == "*" || $0 == "?" || $0 == "[" }) {
-                let foldedPrefix = asciiLowercased(prefixRaw)
-                if foldedTarget.hasPrefix(foldedPrefix) {
-                    return true
-                }
-                let targetPrefix = foldedTarget == "/" ? "/" : foldedTarget + "/"
-                if foldedPrefix.hasPrefix(targetPrefix) {
-                    return true
-                }
-                return false
-            }
-        }
-
-        let targetSegs = target.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
-        let patternSegs = cleanPattern.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
-        if targetSegs.isEmpty {
-            return true
-        }
-        return segmentsOverlap(targetSegs, patternSegs)
-    }
-
     /// True if `targetSegs` matches `patternSegs`, is a descendant of a prefix matching `patternSegs`,
     /// or is an ancestor of a path that could match `patternSegs` (so deleting `target` cannot wipe
     /// protected descendants).
@@ -575,12 +573,12 @@ public enum MoleWhitelist: Sendable {
     }
 
     private static func segmentMatches(_ targetSegment: String, pattern: String) -> Bool {
-        let sanitized = escapeUnclosedBrackets(pattern)
+        let sanitized = pattern
         let hasBracket = hasUnescapedBracket(sanitized)
         if hasBracket {
             return fnmatch(sanitized, targetSegment, 0) == 0
         }
-        return fnmatch(asciiLowercased(sanitized), asciiLowercased(targetSegment), 0) == 0
+        return fnmatch(sanitized, asciiLowercased(targetSegment), 0) == 0
     }
 
     private static func hasUnescapedBracket(_ segment: String) -> Bool {

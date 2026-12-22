@@ -17,7 +17,7 @@ public struct MoleEngine: Sendable {
         )
     }
 
-    public func cleanFast(full: Bool = true, installedBundleIDs: Set<String> = []) async throws -> MolePlan {
+    public func cleanFast(full: Bool = true, installedBundleIDs: Set<String>? = nil) async throws -> MolePlan {
         let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
         return try await NativeCleanScanner(home: home).scan(full: full, installedBundleIDs: installedBundleIDs)
     }

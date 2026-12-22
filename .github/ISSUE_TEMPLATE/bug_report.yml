@@ -1,0 +1,50 @@
+name: Bug Report
+description: Report a reproducible bug in Jing
+title: "[Bug]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before submitting, remove personal usernames, home directory paths, volume names, and project folder names from any terminal output or `~/Library/Logs/mole` log excerpts (`operations.log`, `deletions.log`).
+
+        For security vulnerabilities, do **not** open a public issue—report privately through [GitHub Security Advisories](https://github.com/elijah7x/jing/security/advisories/new) instead (see `SECURITY.md`).
+
+  - type: input
+    id: app-version
+    attributes:
+      label: Jing version
+      description: Version and build number shown in Settings → About (or commit SHA if built from source).
+      placeholder: "Commit SHA or version (build)"
+    validations:
+      required: true
+
+  - type: input
+    id: macos-version
+    attributes:
+      label: macOS version
+      description: Your macOS version and Mac chip (for example, macOS 15.4 on Apple M3).
+      placeholder: "macOS 15.4 (Apple Silicon)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Describe where the bug happened (Clean page, Uninstall page, Settings, or `bin/jing`), the steps taken, what happened, and what you expected.
+      placeholder: |
+        1. Open ...
+        2. Click ...
+        3. Actual result: ...
+        4. Expected result: ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized logs or receipt details (optional)
+      description: Remove personal usernames and sensitive file paths from `~/Library/Logs/mole` logs (`operations.log`, `deletions.log`) or terminal output before pasting.
+      render: text
+    validations:
+      required: false

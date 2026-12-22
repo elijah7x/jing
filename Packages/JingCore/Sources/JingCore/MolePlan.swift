@@ -42,7 +42,12 @@ public enum PlanError: Error, Equatable {
 
 /// Decode the binary preview ledger, never Mole's localized terminal output.
 /// A plan describes a single scan. It is not an authorization token.
+public enum CleanScanIssue: String, Sendable, Hashable, CaseIterable, Encodable {
+    case projectScan, appInventory, processState, unreadable, whitelist
+}
+
 public struct MolePlan: Encodable, Sendable {
+    public var issues: Set<CleanScanIssue> = []
     public let items: [MoleItem]
     public let knownBytes: Int64
     public let unknownSizes: Int
@@ -226,7 +231,9 @@ public struct MolePlan: Encodable, Sendable {
             let (next, overflow) = total.addingReportingOverflow(bytes)
             total = overflow ? Int64.max : next
         }
-        return MolePlan(validatedItems: combined, knownBytes: total, unknownSizes: missing)
+        var result = MolePlan(validatedItems: combined, knownBytes: total, unknownSizes: missing)
+        result.issues = issues.union(other.issues)
+        return result
     }
 
     private init(validatedItems: [MoleItem], knownBytes: Int64, unknownSizes: Int) {

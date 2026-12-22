@@ -19,10 +19,14 @@ public struct NativeCleanScanner: Sendable {
         self.installerRoots = installerRoots
     }
 
-    public func scan(full: Bool = true, installedBundleIDs: Set<String> = []) async throws -> MolePlan {
+    public func scan(full: Bool = true, installedBundleIDs: Set<String>? = nil) async throws -> MolePlan {
         try Task.checkCancellation()
         let rules = FastDiskKit.withNoDatalessMaterialization { whitelist.snapshot(home: home) }
-        guard !rules.protectsEverything else { return try MolePlan.parseClean(Data(), home: home) }
+        guard !rules.protectsEverything else {
+            var result = try MolePlan.parseClean(Data(), home: home)
+            result.issues.insert(.whitelist)
+            return result
+        }
         let context = CleanScanContext(home: home, whitelist: rules, processes: ProcessSnapshot.capture(),
                                        installedBundleIDs: installedBundleIDs,
                                        listingCache: DarwinRootListingCache(cacheMutableMetadata: true),
@@ -35,14 +39,20 @@ public struct NativeCleanScanner: Sendable {
                 CleanUserCachesScanner().scanUserEssentials(context: context)
             }]
         }
-        return try await plan(batches, rules: rules, hasFullDiskAccess: context.hasFullDiskAccess)
+        var result = try await plan(batches, rules: rules, hasFullDiskAccess: context.hasFullDiskAccess)
+        result.issues = context.issues.values
+        return result
     }
 
     private func collect(_ context: CleanScanContext, rules: MoleWhitelist.Rules) async -> [[RawCleanRecord]] {
         // Array position is ledger priority, independent of task completion order.
         let jobs: [@Sendable () async -> [RawCleanRecord]] = [
             { await InstallerScanner(home: self.home, whitelist: .init(rules: rules)).scan(scanRoots: self.installerRoots) },
-            { await PurgeScanner(home: self.home).scan(context: context, rules: rules) },
+            {
+                let report = await PurgeScanner(home: self.home).scanReport(context: context, rules: rules)
+                if !report.complete { context.issues.insert(.projectScan) }
+                return report.records
+            },
             { FastDiskKit.withNoDatalessMaterialization { CleanUserCachesScanner().scanUserEssentials(context: context) } },
             { FastDiskKit.withNoDatalessMaterialization { CleanUserCachesScanner().scanAppCaches(context: context) } },
             { FastDiskKit.withNoDatalessMaterialization { CleanUserCachesScanner().scanBrowsers(context: context) } },

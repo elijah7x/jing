@@ -844,7 +844,39 @@ private func normalizedCleanPath(_ raw: String) -> String {
     return (raw.hasPrefix("/") ? "/" : "") + raw.split(separator: "/").filter { $0 != "." }.joined(separator: "/")
 }
 
+final class CleanScanIssues: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage = Set<CleanScanIssue>()
+    var values: Set<CleanScanIssue> { lock.withLock { storage } }
+    func insert(_ issue: CleanScanIssue) { _ = lock.withLock { storage.insert(issue) } }
+}
+
 public struct CleanScanContext: Sendable {
+    let issues = CleanScanIssues()
+    let inventoryComplete: Bool
+    private let spotlightSlots = DispatchSemaphore(value: 4)
+
+    func spotlight(_ args: [String], seconds: Double) -> Data? {
+        spotlightSlots.wait()
+        defer { spotlightSlots.signal() }
+        return CleanDisk.run("/usr/bin/mdfind", args, until: CleanDisk.now + seconds, home: home)
+    }
+
+    func unreadable(_ path: String, error: Int32 = 0) {
+        guard CleanDisk.local(path, S_IFDIR) != nil else { return }
+        if !hasFullDiskAccess {
+            if error == EPERM { return }
+            let protected = ["Library/Containers", "Library/Group Containers", "Library/Mail",
+                             "Library/Messages", "Library/Safari", ".Trash"]
+            if protected.contains(where: { path == home + "/" + $0 || path.hasPrefix(home + "/" + $0 + "/") }) { return }
+        }
+        issues.insert(.unreadable)
+    }
+
+    func entries(_ path: String) -> [DarwinDirEntry] {
+        listingCache.entries(in: path) { error in unreadable(path, error: error) }
+    }
+
     public let home: String
     public let whitelist: MoleWhitelist.Rules
     public let processes: ProcessSnapshot
@@ -859,14 +891,15 @@ public struct CleanScanContext: Sendable {
     static let protectedWorkerDomains = MoleProtectionPatterns.workers
 
     public init(home: String = NSHomeDirectory(), whitelist: MoleWhitelist.Rules? = nil,
-                processes: ProcessSnapshot? = nil, installedBundleIDs: Set<String> = [],
+                processes: ProcessSnapshot? = nil, installedBundleIDs: Set<String>? = nil,
                 listingCache: DarwinRootListingCache = .shared, hasFullDiskAccess: Bool? = nil) {
         let root = normalizedCleanPath(home)
         self.home = root
         self.whitelist = whitelist ?? MoleWhitelist.loadRules(home: root)
         let snapshot = processes ?? ProcessSnapshot.capture()
         self.processes = snapshot
-        self.installedBundleIDs = installedBundleIDs
+        self.inventoryComplete = installedBundleIDs != nil
+        self.installedBundleIDs = installedBundleIDs ?? []
         self.listingCache = listingCache
         self.hasFullDiskAccess = hasFullDiskAccess ?? ["Safari/LocalStorage", "Mail/V10", "Messages/chat.db"].contains {
             access(root + "/Library/" + $0, R_OK) == 0
@@ -878,6 +911,7 @@ public struct CleanScanContext: Sendable {
         processLines = snapshot.entries.map { "\($0.commandName) \($0.executablePath) \($0.arguments)".lowercased() }
         processTable = processLines.joined(separator: "\n")
         commandNames = Set(snapshot.entries.flatMap { [$0.commandName.lowercased(), ($0.executablePath as NSString).lastPathComponent.lowercased()] })
+        if !snapshot.complete { issues.insert(.processState) }
     }
 
     public func normalizePath(_ raw: String) -> String { normalizedCleanPath(raw) }
@@ -999,14 +1033,15 @@ public struct CleanScanContext: Sendable {
     }
 
     public func isProcessRunning(exactCommand: String) -> Bool {
-        !exactCommand.isEmpty && commandNames.contains(exactCommand.lowercased())
+        !processes.complete || !exactCommand.isEmpty && commandNames.contains(exactCommand.lowercased())
     }
 
     public func isProcessRunning(substring: String) -> Bool {
-        !substring.isEmpty && processTable.contains(substring.lowercased())
+        !processes.complete || !substring.isEmpty && processTable.contains(substring.lowercased())
     }
 
     public func isSingletonRootInUse(_ dir: String) -> Bool {
+        guard processes.complete else { return true }
         let lock = dir + "/SingletonLock"
         var info = stat()
         guard lstat(lock, &info) == 0, info.st_mode & S_IFMT == S_IFLNK else {
@@ -1024,13 +1059,13 @@ public struct CleanScanContext: Sendable {
         let mirror = home + "/Library/Application Support/" + path.dropFirst((home + "/Library/Caches/").count)
         guard access(mirror, F_OK) == 0 else { return false }
         if isSingletonRootInUse(mirror) { return true }
-        return depth < 2 && listingCache.entries(in: path).contains {
+        return depth < 2 && entries(path).contains {
             $0.isDirectory && !$0.isSymlink && !$0.name.hasPrefix(".") && mirroredLock($0.path, depth: depth + 1)
         }
     }
 
     func cacheHandleInUse(_ path: String) -> Bool {
-        handles.inUse(path, home: home, processes: processes)
+        !processes.complete || handles.inUse(path, home: home, processes: processes)
     }
 
     private func tableContains(_ token: String) -> Bool {
@@ -1039,7 +1074,7 @@ public struct CleanScanContext: Sendable {
 
     private func ownerRunning(_ owner: String) -> Bool {
         let id = owner.lowercased()
-        if tableContains(id) { return true }
+        if !processes.complete || tableContains(id) { return true }
         let parts = id.components(separatedBy: ".")
         guard let leaf = parts.last, leaf.count >= 4, tableContains(leaf) else { return false }
         let vendors = parts.dropLast().filter { $0.count >= 4 }

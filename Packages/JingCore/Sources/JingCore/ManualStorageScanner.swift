@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 
 public enum ManualStorageKind: String, Sendable, Equatable, CaseIterable {
     case iosBackup, iCloudDrive, otherUser, deletedUsers, virtualMachine, aiModel, systemManaged, recordings
@@ -35,25 +36,77 @@ public struct ManualStorageItem: Identifiable, Sendable, Equatable {
 public struct ManualStorageScanner: Sendable {
     public static func scan(home: String = NSHomeDirectory(), usersRoot: String = "/Users",
                             rootPath: String = "/", timeoutPerEntry: TimeInterval = 15.0) -> [ManualStorageItem] {
-        // Keep discovery, metadata reads and sizing on this thread, without suspension.
+        guard timeoutPerEntry > 0, !Task.isCancelled else { return [] }
+        var scanner = Self(home: URL(fileURLWithPath: home, isDirectory: true).standardized)
+        guard withoutDownloads({
+            scanner.discover(users: URL(fileURLWithPath: usersRoot, isDirectory: true).standardized,
+                             root: URL(fileURLWithPath: rootPath, isDirectory: true).standardized)
+        }) else { return [] }
+        return measure(scanner.candidates, timeout: timeoutPerEntry)
+    }
+
+    private static func withoutDownloads(_ body: () -> Void) -> Bool {
         let policy = IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES
         let previous = Darwin.getiopolicy_np(policy, IOPOL_SCOPE_THREAD)
-        guard previous >= 0, timeoutPerEntry > 0, !Task.isCancelled,
+        guard previous >= 0,
               Darwin.setiopolicy_np(policy, IOPOL_SCOPE_THREAD, IOPOL_MATERIALIZE_DATALESS_FILES_OFF) == 0
-        else { return [] }
+        else { return false }
         defer { _ = Darwin.setiopolicy_np(policy, IOPOL_SCOPE_THREAD, previous) }
 
-        var scanner = Self(home: URL(fileURLWithPath: home, isDirectory: true).standardized,
-                           timeout: timeoutPerEntry)
-        scanner.discover(users: URL(fileURLWithPath: usersRoot, isDirectory: true).standardized,
-                         root: URL(fileURLWithPath: rootPath, isDirectory: true).standardized)
-        return scanner.items.sorted { $0.bytes > $1.bytes }
+        body()
+        return true
+    }
+
+    private struct Candidate: Sendable {
+        let path, title, guidance: String
+        let kind: ManualStorageKind
+        let action: ManualStorageAction
+    }
+
+    private static func measure(_ candidates: [Candidate], timeout: TimeInterval) -> [ManualStorageItem] {
+        guard !candidates.isEmpty, !Task.isCancelled else { return [] }
+        let next = OSAllocatedUnfairLock(initialState: 0)
+        let results = OSAllocatedUnfairLock(initialState: Array<ManualStorageItem?>(repeating: nil, count: candidates.count))
+        let cancelled = OSAllocatedUnfairLock(initialState: false)
+        let group = DispatchGroup()
+        for _ in 0..<min(4, candidates.count) {
+            DispatchQueue.global(qos: .utility).async(group: group) {
+                _ = withoutDownloads {
+                    while !cancelled.withLock({ $0 }) {
+                        let index = next.withLock { value in
+                            defer { value += 1 }
+                            return value
+                        }
+                        guard index < candidates.count else { break }
+                        let item = candidates[index]
+                        // Hard links and clones have always been deduplicated per entry.
+                        var sizer = StorageSizer(deadline: ProcessInfo.processInfo.systemUptime + timeout,
+                                                 allowPartial: item.kind == .iCloudDrive, cancelled: cancelled)
+                        let size = sizer.measure(item.path)
+                        guard size.bytes > 0 else { continue }
+                        results.withLock {
+                            $0[index] = ManualStorageItem(id: item.path, path: item.path, title: item.title,
+                                guidance: item.guidance, bytes: size.bytes, isPartial: size.isPartial,
+                                kind: item.kind, action: item.action)
+                        }
+                    }
+                }
+            }
+        }
+        // Dispatch workers do not inherit the caller's Swift task cancellation.
+        while group.wait(timeout: .now() + .milliseconds(20)) == .timedOut {
+            if Task.isCancelled {
+                cancelled.withLock { $0 = true }
+                group.wait()
+                break
+            }
+        }
+        return results.withLock { $0.compactMap { $0 } }.sorted { $0.bytes > $1.bytes }
     }
 
     private let home: URL
-    private let timeout: TimeInterval
     private var seen = Set<String>()
-    private var items = [ManualStorageItem]()
+    private var candidates = [Candidate]()
 
     private mutating func add(_ url: URL, _ kind: ManualStorageKind, _ title: String,
                               _ guidance: String, _ action: ManualStorageAction = .revealInFinder,
@@ -62,13 +115,7 @@ public struct ManualStorageScanner: Sendable {
         let anchorPath = (anchor ?? home).standardized.path
         guard !Task.isCancelled, !hasSymlinkComponent(from: anchorPath, to: path),
               seen.insert(path).inserted else { return }
-        var sizer = StorageSizer(deadline: ProcessInfo.processInfo.systemUptime + timeout,
-                                 allowPartial: kind == .iCloudDrive)
-        let measured = sizer.measure(path)
-        guard measured.bytes > 0 else { return }
-        items.append(.init(id: path, path: path, title: title, guidance: guidance,
-                           bytes: measured.bytes, isPartial: measured.isPartial,
-                           kind: kind, action: action))
+        candidates.append(Candidate(path: path, title: title, guidance: guidance, kind: kind, action: action))
     }
 
     private mutating func discover(users: URL, root: URL) {
@@ -77,25 +124,25 @@ public struct ManualStorageScanner: Sendable {
                 try? PropertyListSerialization.propertyList(from: $0, format: nil) as? [String: Any]
             }
             let name = (info?["Device Name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let title = name.flatMap { $0.isEmpty ? nil : "\($0) 备份" } ?? "iPhone / iPad 备份"
-            var guidance = "可在访达设备管理中清理"
+            let title = name.flatMap { $0.isEmpty ? nil : String(localized: "\($0) 备份") } ?? String(localized: "iPhone / iPad 备份")
+            var guidance = String(localized: "可在访达设备管理中清理")
             if let date = info?["Last Backup Date"] as? Date {
                 let formatter = DateFormatter()
-                formatter.locale = Locale(identifier: "en_US_POSIX")
-                formatter.dateFormat = "yyyy-MM-dd"
-                guidance = "上次备份于 \(formatter.string(from: date))，" + guidance
+                formatter.locale = Locale(identifier: Bundle.main.preferredLocalizations.first ?? "en")
+                formatter.dateStyle = .medium
+                guidance = String(localized: "上次备份于 \(formatter.string(from: date))，可在访达设备管理中清理")
             }
             add(backup, .iosBackup, title, guidance)
         }
-        add(home.appending(path: "Library/Mobile Documents"), .iCloudDrive, "iCloud 云盘本地副本",
-            "可在「系统设置 › Apple 账户 › iCloud」开启优化储存空间", .openICloudSettings)
+        add(home.appending(path: "Library/Mobile Documents"), .iCloudDrive, String(localized: "iCloud 云盘本地副本"),
+            String(localized: "可在「系统设置 › Apple 账户 › iCloud」开启优化储存空间"), .openICloudSettings)
         for user in children(users) {
             let name = user.lastPathComponent
             guard name != home.lastPathComponent, name != "Shared", !name.hasPrefix(".") else { continue }
             if name == "Deleted Users" {
-                add(user, .deletedUsers, "已删除的用户", "已删除账户遗留的磁盘映像，确认无需后可在访达中移除", anchor: users)
+                add(user, .deletedUsers, String(localized: "已删除的用户"), String(localized: "已删除账户遗留的磁盘映像，确认无需后可在访达中移除"), anchor: users)
             } else {
-                add(user, .otherUser, "其他账户 \(name)", "可在「系统设置 › 用户与群组」中管理", .openUsersSettings, anchor: users)
+                add(user, .otherUser, String(localized: "其他账户 \(name)"), String(localized: "可在「系统设置 › 用户与群组」中管理"), .openUsersSettings, anchor: users)
             }
         }
         discoverMachines()
@@ -105,21 +152,25 @@ public struct ManualStorageScanner: Sendable {
             ("Documents/huggingface", "Hugging Face"), (".local/share/ting/models", "Ting"),
             ("Library/Containers/com.liuliu.draw-things/Data/Documents/Models", "Draw Things")
         ] {
-            add(home.appending(path: path), .aiModel, "\(provider) 本地模型", "建议在对应 AI 工具中管理或删除不再使用的模型")
+            add(home.appending(path: path), .aiModel, String(localized: "\(provider) 本地模型"), String(localized: "建议在对应 AI 工具中管理或删除不再使用的模型"))
         }
-        add(home.appending(path: ".local/share/ting/logs"), .recordings, "Ting 录音记录", "含录音与转写记录，请在 Ting 内管理")
+        add(home.appending(path: ".local/share/ting/logs"), .recordings, String(localized: "Ting 录音记录"), String(localized: "含录音与转写记录，请在 Ting 内管理"))
         for (url, title, anchor) in [
-            (root.appending(path: "private/var/db/powerlog"), "系统电源日志", root),
-            (root.appending(path: "private/var/db/uuidtext"), "系统日志索引", root),
-            (home.appending(path: "Library/Metadata/CoreSpotlight"), "聚焦搜索索引", home),
-            (home.appending(path: "Library/Caches/CloudKit"), "CloudKit 同步缓存", home)
+            (root.appending(path: "private/var/db/powerlog"), String(localized: "系统电源日志"), root),
+            (root.appending(path: "private/var/db/uuidtext"), String(localized: "系统日志索引"), root),
+            (home.appending(path: "Library/Metadata/CoreSpotlight"), String(localized: "聚焦搜索索引"), home),
+            (home.appending(path: "Library/Caches/CloudKit"), String(localized: "CloudKit 同步缓存"), home)
         ] {
-            add(url, .systemManaged, title, "由 macOS 自动管理，无需手动清理", .openStorageSettings, anchor: anchor)
+            add(url, .systemManaged, title, String(localized: "由 macOS 自动管理，无需手动清理"), .openStorageSettings, anchor: anchor)
         }
     }
 
+    private static func machineTitle(_ provider: String, _ name: String) -> String {
+        String(localized: "\(provider)（\(name)）")
+    }
+
     private mutating func discoverMachines() {
-        let guidance = "建议在对应虚拟化工具中删除不再使用的虚拟机或镜像"
+        let guidance = String(localized: "建议在对应虚拟化工具中删除不再使用的虚拟机或镜像")
         for (folder, ext, provider) in [
             ("Parallels", "pvm", "Parallels"), ("Documents/Parallels", "pvm", "Parallels"),
             ("Virtual Machines.localized", "vmwarevm", "VMware Fusion"),
@@ -127,7 +178,7 @@ public struct ManualStorageScanner: Sendable {
             ("Library/Containers/com.utmapp.UTM/Data/Documents", "utm", "UTM")
         ] {
             for url in children(home.appending(path: folder)) where url.pathExtension == ext {
-                add(url, .virtualMachine, "\(provider)（\(url.deletingPathExtension().lastPathComponent)）", guidance)
+                add(url, .virtualMachine, Self.machineTitle(provider, url.deletingPathExtension().lastPathComponent), guidance)
             }
         }
         let registry = home.appending(path: "Library/Preferences/Parallels/vmdirectorylist.desktop.xml")
@@ -139,7 +190,7 @@ public struct ManualStorageScanner: Sendable {
                 var url = URL(fileURLWithPath: path, isDirectory: false).standardized
                 while url.path != "/" && url.pathExtension != "pvm" { url.deleteLastPathComponent() }
                 guard url.pathExtension == "pvm" else { continue }
-                add(url, .virtualMachine, "Parallels（\(url.deletingPathExtension().lastPathComponent)）", guidance)
+                add(url, .virtualMachine, Self.machineTitle("Parallels", url.deletingPathExtension().lastPathComponent), guidance)
             }
         }
         for (folder, provider) in [("VirtualBox VMs", "VirtualBox"), (".lima", "Lima")] {
@@ -147,7 +198,7 @@ public struct ManualStorageScanner: Sendable {
                 let marked = children(url, directories: false).contains {
                     provider == "Lima" ? $0.lastPathComponent == "lima.yaml" : $0.pathExtension == "vbox"
                 }
-                if marked { add(url, .virtualMachine, "\(provider)（\(url.lastPathComponent)）", guidance) }
+                if marked { add(url, .virtualMachine, Self.machineTitle(provider, url.lastPathComponent), guidance) }
             }
         }
         for (path, provider) in [
@@ -155,7 +206,7 @@ public struct ManualStorageScanner: Sendable {
             (".local/share/containers/podman/machine", "Podman"), (".tart/vms", "Tart"),
             ("Library/Containers/com.docker.docker/Data/vms", "Docker Desktop")
         ] {
-            add(home.appending(path: path), .virtualMachine, "\(provider) 虚拟磁盘", guidance)
+            add(home.appending(path: path), .virtualMachine, String(localized: "\(provider) 虚拟磁盘"), guidance)
         }
     }
 }
@@ -205,6 +256,8 @@ private func readMetadata(_ url: URL) -> Data? {
 private struct StorageSizer {
     let deadline: TimeInterval
     let allowPartial: Bool
+    let cancelled: OSAllocatedUnfairLock<Bool>
+    private var isCancelled: Bool { cancelled.withLock { $0 } }
     var links = Set<UInt64>()
     var clones = Set<UInt64>()
     var total: Int64 = 0
@@ -216,7 +269,7 @@ private struct StorageSizer {
     }
 
     private var stopped: Bool {
-        Task.isCancelled || timedOut
+        isCancelled || timedOut
     }
 
     mutating func measure(_ root: String) -> (bytes: Int64, isPartial: Bool) {
@@ -226,12 +279,12 @@ private struct StorageSizer {
         defer { buffer.deallocate() }
         pending.append(root)
         while let path = pending.popLast() {
-            if Task.isCancelled { return (0, false) }
+            if isCancelled { return (0, false) }
             if timedOut {
                 return total > 0 ? (total, true) : (0, false)
             }
             if !visit(path, device: info.st_dev, buffer: buffer) {
-                if Task.isCancelled { return (0, false) }
+                if isCancelled { return (0, false) }
                 if timedOut {
                     return total > 0 ? (total, true) : (0, false)
                 }
@@ -239,7 +292,7 @@ private struct StorageSizer {
                 hadPartial = true
             }
         }
-        if Task.isCancelled { return (0, false) }
+        if isCancelled { return (0, false) }
         return (total, hadPartial || timedOut)
     }
 
@@ -268,7 +321,7 @@ private struct StorageSizer {
             guard count > 0 else { return count == 0 }
             var offset = 0
             for _ in 0..<count {
-                guard offset <= buffer.count - 4, !Task.isCancelled else { return false }
+                guard offset <= buffer.count - 4, !isCancelled else { return false }
                 let length = Int(buffer.loadUnaligned(fromByteOffset: offset, as: UInt32.self))
                 guard length >= 24, length <= buffer.count - offset else { return false }
                 let record = UnsafeRawBufferPointer(rebasing: UnsafeRawBufferPointer(buffer)[offset..<(offset + length)])

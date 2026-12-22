@@ -6,8 +6,10 @@ public struct AppInventoryScanResult: Sendable {
     public let stampsByPath: [String: AppListStamp]
     public let cache: AppListCache
     public let fromCache: Bool
+    public let isComplete: Bool
 
-    fileprivate init(_ cache: AppListCache, fromCache: Bool) {
+    fileprivate init(_ cache: AppListCache, fromCache: Bool, isComplete: Bool = true) {
+        self.isComplete = !fromCache && isComplete && !Task.isCancelled
         self.cache = cache
         self.fromCache = fromCache
         apps = cache.entries.map(\.app)
@@ -53,7 +55,8 @@ public struct AppInventoryScanner: Sendable {
     }
 
     public func scan(existingCache: AppListCache? = nil, resolveMissingSizes: Bool = true) async -> AppInventoryScanResult {
-        var cache = FastDiskKit.withNoDatalessMaterialization { inventory(existingCache) }
+        var complete = true
+        var cache = FastDiskKit.withNoDatalessMaterialization { inventory(existingCache, complete: &complete) }
         let missing = cache.entries.filter { $0.sizeKB <= 0 && $0.app.size != Self.steamSize }.map(\.app.path)
         if resolveMissingSizes && !missing.isEmpty && !Task.isCancelled {
             let sizes = await FastDiskKit.batchPhysicalSizeKB(paths: missing, maxConcurrency: 8, perPathTimeoutSeconds: 2)
@@ -66,8 +69,8 @@ public struct AppInventoryScanner: Sendable {
                                                    uninstallName: app.uninstallName)
             }
         }
-        if !Task.isCancelled { await cacheStore.save(cache) }
-        return AppInventoryScanResult(cache, fromCache: false)
+        if complete && !Task.isCancelled { await cacheStore.save(cache) }
+        return AppInventoryScanResult(cache, fromCache: false, isComplete: complete)
     }
 
     public static func formatDecimalSize(kb: Int64) -> String {
@@ -84,8 +87,8 @@ public struct AppInventoryScanner: Sendable {
         return "\(Int64((bytes / 1000).rounded()))KB"
     }
 
-    private func inventory(_ previous: AppListCache?) -> AppListCache {
-        let roots = searchRoots()
+    private func inventory(_ previous: AppListCache?, complete: inout Bool) -> AppListCache {
+        let roots = searchRoots(complete: &complete)
         let language = signature
         let brew = CaskIndex(rooms: caskrooms)
         let receipts = lines(home + "/.cache/mole/pkg_receipt_apps_v2")
@@ -109,7 +112,7 @@ public struct AppInventoryScanner: Sendable {
             let play = isPlayCover(path)
             let prior = old[path]
             guard var stamp = AppListStamp(path: path, bundleID: prior?.app.bundleID ?? "unknown",
-                                           isPlayCoverRootPlist: play) else { return }
+                                           isPlayCoverRootPlist: play) else { complete = false; return }
             let cached = prior?.stamp == stamp && previous?.roots == roots ? prior : nil
             let fields = metadata[path]
             let name: String
@@ -129,6 +132,9 @@ public struct AppInventoryScanner: Sendable {
                 name = displayName(path, info: info, play: play)
                 steam = steamLauncher(path, executable: info["CFBundleExecutable"] as? String)
             }
+            // An app that hides its identifier could make its own data look left behind.
+            let infoPath = path + (play ? "/Info.plist" : "/Contents/Info.plist")
+            if stamp.bundleID == "unknown", access(infoPath, F_OK) == 0, plist(infoPath).isEmpty { complete = false }
             let verified = previous?.brewFingerprint == brew.fingerprint && cached?.sourceVerified == true
                 && cached?.app.source == "Homebrew" ? cached?.app.uninstallName : nil
             let token = brew.token(path, verified: verified)
@@ -149,7 +155,10 @@ public struct AppInventoryScanner: Sendable {
             && !roots.contains(where: { path.hasPrefix($0 + "/") }) {
             collect(path)
         }
-        for root in roots { walk(root, depth: 1, collect: collect) }
+        for root in roots {
+            if !walk(root, depth: 1, collect: collect) { complete = false }
+            if Task.isCancelled { break }
+        }
         let sorted = dedupe(entries).sorted {
             ($0.lastUsedEpoch, $0.app.path) < ($1.lastUsedEpoch, $1.app.path)
         }
@@ -184,37 +193,64 @@ public struct AppInventoryScanner: Sendable {
         return result
     }
 
-    private func searchRoots() -> [String] {
+    private func searchRoots(complete: inout Bool) -> [String] {
         let user = home + "/Applications"
         var roots = systemAppsRoots ?? ["/Applications", user, "/Library/Input Methods", home + "/Library/Input Methods"]
-        for root in [user, home + "/Library/Input Methods", playRoot] where directory(root) && !roots.contains(root) {
-            roots.append(root)
+        for root in [user, home + "/Library/Input Methods", playRoot] where !roots.contains(root) {
+            if inventoryDirectory(root, complete: &complete) { roots.append(root) }
         }
         guard systemAppsRoots == nil else { return roots }
         let main = Set(["/Applications", user].compactMap(identity))
-        for name in children("/Volumes") where !name.hasPrefix(".") {
+        for name in inventoryChildren("/Volumes", complete: &complete) where !name.hasPrefix(".") {
             let volume = "/Volumes/" + name
             let apps = volume + "/Applications"
-            if directory(apps), access(apps, R_OK) == 0, let id = identity(apps), !main.contains(id),
+            if inventoryDirectory(apps, complete: &complete), let id = identity(apps), !main.contains(id),
                access(volume + "/System/Library/CoreServices/SystemVersion.plist", F_OK) != 0,
                !directory(volume + "/private/var/db/dslocal") {
+                guard access(apps, R_OK) == 0 else { complete = false; continue }
                 roots.append(apps)
             }
         }
         return roots
     }
 
-    private func walk(_ root: String, depth: Int, collect: (String) -> Void) {
-        guard kind(root) == S_IFDIR else { return }
-        for name in children(root) {
-            if Task.isCancelled { return }
+    private func inventoryDirectory(_ path: String, complete: inout Bool) -> Bool {
+        var info = stat()
+        guard fstatat(AT_FDCWD, path, &info, 0) == 0 else {
+            if errno != ENOENT && errno != ENOTDIR { complete = false }
+            return false
+        }
+        return info.st_mode & S_IFMT == S_IFDIR
+    }
+
+    private func inventoryChildren(_ path: String, complete: inout Bool) -> [String] {
+        var info = stat()
+        guard lstat(path, &info) == 0 else {
+            if errno != ENOENT && errno != ENOTDIR { complete = false }
+            return []
+        }
+        guard info.st_mode & S_IFMT == S_IFDIR else { return [] }
+        if access(path, R_OK | X_OK) != 0 { complete = false }
+        do {
+            return try FileManager.default.contentsOfDirectory(atPath: path).sorted()
+        } catch {
+            complete = false
+            return []
+        }
+    }
+
+    private func walk(_ root: String, depth: Int, collect: (String) -> Void) -> Bool {
+        var complete = true
+        for name in inventoryChildren(root, complete: &complete) {
+            if Task.isCancelled { return false }
             let path = root + "/" + name
             if isApp(name) {
                 collect(path)
             } else if depth < 3 && !name.hasPrefix(".") && !Self.saving(name) {
-                walk(path, depth: depth + 1, collect: collect)
+                if !walk(path, depth: depth + 1, collect: collect) { complete = false }
             }
         }
+        return complete
     }
 
     private static func saving(_ name: String) -> Bool {
