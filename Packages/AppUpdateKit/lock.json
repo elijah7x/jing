@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
-  "tag": "v0.2.0",
+  "tag": "v0.2.1",
   "files": {
-    "CLI/update_kit.py": "ada37959f9a6c7480cb81ee09ece7b91ebe094ed3658ca2e5c524f35d1093991",
+    "CLI/update_kit.py": "c5395dfccdb1563970980f0026daafa6b5d9182778ed23538acbc8f99d0828f4",
     "LICENSE": "1ea73c89b6b88d8f8dc49b95fe12ae07c0328bd47dc02ef060a4f2437e87eb61",
     "Package.swift": "cccbc1744f4750bf488dab81d4bd72e46d9a73c091b551949f8c26392eefff80",
-    "README.md": "7f91da1ac389fcf8d3a1984f4b82cecc10c5c15cdadadbccd0484df402cd436a",
+    "README.md": "5adcba8f41bc1ae8bc61e5d6a97320b2a76b8aa1444119b004aa90f53c2e4cb8",
     "Sources/AppUpdateKit/AppBundleInstaller.swift": "0894672ae6ff4790ff3bdc784774183ec4632d72155fed861c513ff70e0fb08c",
     "Sources/AppUpdateKit/AppUpdater.swift": "3b394ffa106b5680f94cdde961c62dcf78eec755992fdf35fb9e2815d277aac5",
     "Sources/AppUpdateKit/ReleaseNotesDigest.swift": "c112750ec51d03e21263c7e335e70d94431d9f6933c7f79ab48dc5e721d75a3d",

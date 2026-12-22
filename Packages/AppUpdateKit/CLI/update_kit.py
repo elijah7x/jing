@@ -546,6 +546,46 @@ def inspect_git_release_tags(
     return highest_stable, highest_build
 
 
+def code_changed_since_version_set(
+    root: Path, project_rel: str, version_files: Sequence[str]
+) -> List[str]:
+    """List app files changed (committed or not) since MARKETING_VERSION last changed.
+
+    Docs, CI, release scripts and generated project files do not count.
+    """
+
+    def git(*argv: str) -> str:
+        proc = subprocess.run(
+            ["git", "-C", str(root)] + list(argv), capture_output=True, text=True
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(
+                "git %s failed: %s" % (argv[0], proc.stderr.strip() or "unknown git error")
+            )
+        return proc.stdout
+
+    has_head = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "--verify", "--quiet", "HEAD"],
+        capture_output=True,
+    )
+    if has_head.returncode != 0:
+        return []
+    commit = git(
+        "log", "-1", "--format=%H", "-G^[[:space:]]*MARKETING_VERSION[[:space:]]*:",
+        "--", project_rel,
+    ).strip()
+    if not commit:
+        return []
+    ignored = [
+        "*.md", "docs", "scripts", ".github", ".gitignore", "LICENSE", "update-kit.json",
+        "*.xcodeproj/*", "Packages/AppUpdateKit/CLI", "Packages/AppUpdateKit/lock.json",
+        project_rel,
+    ]
+    pathspecs = [":(exclude)%s" % item for item in ignored + list(version_files)]
+    out = git("diff", "--name-only", "--relative", commit, "--", ".", *pathspecs)
+    return [line for line in out.splitlines() if line]
+
+
 def resolve_bump_target(
     config: Optional[Dict[str, Any]],
     target_name: Optional[str],
@@ -837,10 +877,41 @@ def cmd_bump(args: argparse.Namespace) -> int:
             return 1
 
         if (
-            action != "build"
+            action == "build"
             and highest_stable is not None
             and next_tuple <= highest_stable[0]
         ):
+            print(
+                "error: version %s is not above released tag %s; a build-only bump "
+                "cannot ship it again. Use 'bump patch' (README 2.5)."
+                % (next_version, highest_stable[1]),
+                file=sys.stderr,
+            )
+            return 1
+
+        if action == "build" and not args.prerelease:
+            try:
+                changed = code_changed_since_version_set(
+                    root, project_rel, [item[0] for item in swift_files_state]
+                )
+            except RuntimeError as exc:
+                print("error: %s" % exc, file=sys.stderr)
+                return 1
+            if changed:
+                print(
+                    "error: code changed since version %s was set (%s%s); use 'bump patch'. "
+                    "'bump build' only repackages unchanged code, or the next "
+                    "-preview.N / -beta.N with --prerelease (README 2.5)."
+                    % (
+                        current_version,
+                        ", ".join(changed[:3]),
+                        ", ..." if len(changed) > 3 else "",
+                    ),
+                    file=sys.stderr,
+                )
+                return 1
+
+        if highest_stable is not None and next_tuple <= highest_stable[0]:
             print(
                 "error: next version %s must be strictly greater than highest "
                 "existing stable tag %s" % (next_version, highest_stable[1]),
@@ -2491,7 +2562,12 @@ def build_parser() -> argparse.ArgumentParser:
     bump_parser.add_argument(
         "--skip-git-tag-check",
         action="store_true",
-        help="Skip Git v* release-tag SemVer and build monotonicity checks.",
+        help="Skip Git v* release-tag SemVer, build monotonicity, and build-only checks.",
+    )
+    bump_parser.add_argument(
+        "--prerelease",
+        action="store_true",
+        help="With 'build': the next -preview.N / -beta.N of the same target version.",
     )
     bump_parser.add_argument(
         "--project-yml",

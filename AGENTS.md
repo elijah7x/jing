@@ -50,7 +50,11 @@ Jing 是面向 macOS 14+ 的开源清理与卸载工具（SwiftUI 图形端 + `b
   正式 Release 分发构建（尤其覆盖安装 `/Applications/Jing.app`）**必须显式使用 Developer ID `5WF7HRPLRX` + Hardened Runtime 签名**；严禁以未签名或 ad-hoc 签名覆盖安装正式应用。
 - **本地公证打包入口**：`scripts/release_notarize.sh`（默认 `NOTARY_PROFILE=Notarize`、`JING_TEAM_ID=5WF7HRPLRX`，产物写到仓库外 `../local-packages/`）；
   预检用 `scripts/release_notarize.sh --check-only`，正式签名/DMG/公证/装订可按需传 `--install`、`--skip-notarize` 或 `--no-wait`（详见 `--help`）。
-- **版本步进**：每次打包都通过 `python3 scripts/bump_version.py patch|minor|major` 步进版本（修复用 `patch`，新增或移除功能用 `minor`）；`build` 仅用于重做同一个未发布版本。更新日志须中英双语，用 `python3 scripts/build_changelog.py --check <版本号|Unreleased>` 校验；预览版与测试版打包传 `--release-version X.Y.Z-preview.N` 或 `-beta.N`。
+- **版本步进（Hushwood 家族统一）**：
+  - 末位（`patch`）：默认档。每次把代码改动合入 `main` 就步进一次（`python3 scripts/bump_version.py patch`），修 bug、小功能、优化都算；只改文档、CI 或脚本不步进。
+  - 中间位（`minor`）：积累的变化足够多，或有很明显的新功能、大改动时步进。首位（`major`）：框架逻辑或外观明显重做，或加入非常重磅的功能。这两档由维护者决定，Agent 只建议，不自行步进。
+  - 发版直接用 `main` 当前版本号，已发布的版本号不复用。**不能只升 build 就发版**：`build` 随版本自动递增，单独升 `build` 只用于代码没变、因打包或公证失败而重打同一个未发布版本，或同一目标版本的下一个预发布包。
+- **更新日志与预发布**：更新日志须中英双语，用 `python3 scripts/build_changelog.py --check <版本号|Unreleased>` 校验；预览版与测试版打包传 `--release-version X.Y.Z-preview.N` 或 `-beta.N`。
 - **常用单测与回归测试**：
   ```sh
   swift test --package-path Packages/JingCore

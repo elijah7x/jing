@@ -419,6 +419,11 @@ fi
 
 # Preflight (3b): Validate HEAD version tag against the release version.
 expected_tag="v${release_version}"
+released_commit="$(git -C "$repo_root" rev-parse --verify --quiet "refs/tags/$expected_tag^{commit}" || true)"
+if [[ -n "$released_commit" && "$released_commit" != "$(git -C "$repo_root" rev-parse HEAD)" ]]; then
+    echo "ERROR: $expected_tag is already released from another commit; step the version with scripts/bump_version.py patch." >&2
+    exit 1
+fi
 head_tags_raw="$(git -C "$repo_root" tag --points-at HEAD 2>/dev/null || true)"
 has_any_tag=0
 has_v_tag=0
