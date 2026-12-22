@@ -1,104 +1,9 @@
 #!/bin/bash
 # The upstream scripts are libraries when sourced. Never feed their terminal
 # output to a parser. fd 3 is reserved for complete, NUL-terminated records.
-set -euo pipefail
-if [[ "${1:-}" == clean && "${2:-}" == system ]]; then
-    _re_dotdot='(^|/)\.\.?(/|$)'
-    [[ $EUID -eq 0 && ${JING_USER_HOME:-} == /* && $JING_USER_HOME != / &&
-        "$JING_USER_HOME" != *[[:cntrl:]]* && ! "$JING_USER_HOME" =~ $_re_dotdot &&
-        -d "$JING_USER_HOME" && ! -L "$JING_USER_HOME" ]] || exit 77
-    export HOME="${JING_USER_HOME%/}"
-    [[ -n "$HOME" && "$HOME" != / ]] || exit 77
-else
-    [[ $EUID -ne 0 && ${HOME:-} == /* && $HOME != / ]] || exit 77
-fi
-exec 3>&1 1>&2
-export MOLE_DRY_RUN=1 HOMEBREW_NO_AUTO_UPDATE=1
-mole_root="$(cd "$(dirname "$0")/../Vendor/Mole" && pwd)"
-case "${1:-}" in
-clean)
-    if [[ "${2:-user}" == system ]]; then
-        [[ $EUID -eq 0 ]] || exit 77
-        _jing_mole_bin_dir="$mole_root/bin"
-        _jing_mole_src_body="$(/usr/bin/awk '
-            NR <= 15 && $0 == "if [[ \"$EUID\" -eq 0 ]]; then" { skip_euid = 1; next }
-            skip_euid && $0 == "fi" { skip_euid = 0; next }
-            skip_euid { next }
-            $0 == "SCRIPT_DIR=\"$(cd \"$_mole_dir\" && pwd)\"" { print "SCRIPT_DIR=\"$_jing_mole_bin_dir\""; next }
-            $0 == "if [[ \"${BASH_SOURCE[0]}\" == \"$0\" ]]; then" { skip_main = 1; next }
-            skip_main && $0 == "fi" { skip_main = 0; next }
-            skip_main { next }
-            { print }
-        ' "$mole_root/bin/clean.sh")"
-        eval "$_jing_mole_src_body"
-        unset _jing_mole_src_body _jing_mole_bin_dir
-        trap 'declare -F cleanup_temp_files > /dev/null 2>&1 && cleanup_temp_files 2> /dev/null || true' EXIT
-        SYSTEM_CLEAN=true
-        DRY_RUN=true
-        export MOLE_DRY_RUN=1
-        adopt_sudo_session() { return 0; }
-        check_tcc_permissions() { :; }
-        start_legacy_analyzer_cache_sweep() { :; }
-        MOLE_USER_HOME="$HOME"
-        load_mole_whitelist "$HOME" || exit 1
-        CLEAN_PREVIEW_FINAL_FILE=$(create_temp_file)
-        start_cleanup
-        start_section "System"
-        rc=0
-        clean_deep_system || rc=$?
-        end_section
-        [[ $rc -eq 0 && ${MOLE_CLEAN_CANCEL_STATUS:-0} -eq 0 ]] || exit 1
-    else
-        source "$mole_root/bin/clean.sh"
-        # Do not replace an existing CLI preview, adopt sudo or run permission probes.
-        adopt_sudo_session() { return 1; }
-        check_tcc_permissions() { :; }
-        start_legacy_analyzer_cache_sweep() { :; }
-        CLEAN_PREVIEW_FINAL_FILE=$(create_temp_file)
-        start_cleanup
-        case "${2:-user}" in
-            user)
-                start_section "User essentials"
-                rc=0
-                clean_user_essentials || rc=$?
-                if [[ $rc -eq 0 && ${MOLE_CLEAN_CANCEL_STATUS:-0} -eq 0 ]]; then
-                    clean_finder_metadata || rc=$?
-                fi
-                end_section
-                [[ $rc -eq 0 && ${MOLE_CLEAN_CANCEL_STATUS:-0} -eq 0 ]] || exit 1
-                ;;
-            full)
-                source "$mole_root/../../Engine/running-bridge.sh"
-                jing_install_running_hooks
-                rc=0
-                perform_cleanup || rc=$?
-                [[ $rc -eq 0 ]] || exit "$rc"
-                source "$mole_root/../../Engine/purge-bridge.sh"
-                jing_source_mole_purge_lib "$mole_root"
-                jing_emit_purge_targets_to_ledger ""
-                source "$mole_root/../../Engine/installer-bridge.sh"
-                jing_emit_installer_targets_to_ledger "" || exit "$?"
-                jing_prioritize_review_sections_in_ledger || exit "$?"
-                ;;
-            *) exit 64 ;;
-        esac
-    fi
-    [[ -f "$CLEAN_PREVIEW_LEDGER_FILE" ]] || exit 1
-    if [[ ${3:-} == --apply && $2 == user ]]; then
-        source "$mole_root/../../Engine/review.sh"
-        jing_review
-    elif [[ ${2:-} == full ]]; then
-        jing_clean_records=$(create_temp_file)
-        emit_deduplicated_dry_run_ledger > "$jing_clean_records"
-        cat "$jing_clean_records" >&3
-        jing_emit_running_locked_records "$jing_clean_records" >&3
-    else
-        emit_deduplicated_dry_run_ledger >&3
-    fi
-    ;;
-uninstall)
-    export MOLE_DELETE_MODE=trash MOLE_CURRENT_COMMAND=uninstall
-    source "$mole_root/bin/uninstall.sh"
+# Library callers run this in their own subshell to contain Mole's globals,
+# receipt discovery override and exit statuses.
+jing_preview_uninstall_app() {
     # Keep discovery and deadlines in sync with Mole. Filter once per BOM.
     find_app_receipt_files() {
         local bundle_id="$1"
@@ -203,8 +108,14 @@ uninstall)
         rm -f -- "$receipt_scan_file" 2> /dev/null || true # SAFE: exact tracked temp file created above
         return 0
     }
+    if [[ ${JING_PREVIEW_SKIP_SIZES:-0} == 1 ]]; then
+        get_path_size_kb() { printf '0\n'; }
+    fi
+    if [[ ${JING_PREVIEW_SKIP_SYSTEM:-0} == 1 ]]; then
+        find_app_system_files() { return 0; }
+    fi
     MOLE_UNINSTALL_WITH_DATA=1
-    app=$2
+    app=$1
     [[ $app == /*.[aA][pP][pP] && -d "$app" && $app != *'|'* && $app != *[[:cntrl:]]* ]] || exit 64
     label=${app##*/}
     label=${label%.[aA][pP][pP]}
@@ -290,6 +201,18 @@ uninstall)
         fi
         [[ $cask_shared_rc -eq 1 ]] && cask_is_single_app=true
     fi
+    # Execution-only side channel. Never add fields to the preview stream.
+    if [[ -n "${JING_PREVIEW_CASK_META_FILE:-}" ]]; then
+        cask_state=none
+        if [[ "$brew" == true && -n "$token" ]]; then
+            case "$cask_shared_rc" in
+                0) cask_state=shared ;;
+                1) cask_state=single ;;
+                *) cask_state=unverifiable ;;
+            esac
+        fi
+        printf '%s|%s\n' "$cask_state" "$token" > "$JING_PREVIEW_CASK_META_FILE" || exit 1
+    fi
     status=immediate
     [[ $sibling == none ]] || status=sharedDataKept
     [[ $admin != true ]] || status=adminRequired
@@ -300,7 +223,7 @@ uninstall)
         code=$encoded
         [[ $column != system ]] || code=$systems
         [[ -n $code ]] || continue
-        rows=$(decode_file_list "$code" "$name")
+        rows=$(decode_file_list "$code" "$name") || exit $?
         while IFS= read -r file; do
             [[ -n $file ]] || continue
             policy=recommended reason=personalData
@@ -328,12 +251,123 @@ uninstall)
                 policy=review reason=personalData
             fi
             amount=unknown
-            if ! mole_sizing_would_ask_for_app_data "$file"; then
+            if [[ ${JING_PREVIEW_SKIP_SIZES:-0} != 1 ]] && ! mole_sizing_would_ask_for_app_data "$file"; then
                 amount=$(get_path_size_kb "$file") || amount=unknown
             fi
             printf '%s\0' "$kind" "$file" "$bid" "$policy" "$reason" "$amount" >&3
         done <<< "$rows"
     done
+}
+
+if [[ "${JING_PREVIEW_LIBRARY_ONLY:-0}" == 1 && "${BASH_SOURCE[0]}" != "$0" ]]; then
+    [[ $EUID -ne 0 && ${HOME:-} == /* && $HOME != / ]] || return 77
+    if ! declare -F _batch_scan_app_details >/dev/null; then
+        mole_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../Vendor/Mole" && pwd)" || return 1
+        export MOLE_DELETE_MODE=trash MOLE_CURRENT_COMMAND=uninstall HOMEBREW_NO_AUTO_UPDATE=1
+        source "$mole_root/bin/uninstall.sh" || return $?
+    fi
+    return 0
+fi
+
+set -euo pipefail
+if [[ "${1:-}" == clean && "${2:-}" == system ]]; then
+    _re_dotdot='(^|/)\.\.?(/|$)'
+    [[ $EUID -eq 0 && ${JING_USER_HOME:-} == /* && $JING_USER_HOME != / &&
+        "$JING_USER_HOME" != *[[:cntrl:]]* && ! "$JING_USER_HOME" =~ $_re_dotdot &&
+        -d "$JING_USER_HOME" && ! -L "$JING_USER_HOME" ]] || exit 77
+    export HOME="${JING_USER_HOME%/}"
+    [[ -n "$HOME" && "$HOME" != / ]] || exit 77
+else
+    [[ $EUID -ne 0 && ${HOME:-} == /* && $HOME != / ]] || exit 77
+fi
+exec 3>&1 1>&2
+export MOLE_DRY_RUN=1 HOMEBREW_NO_AUTO_UPDATE=1
+mole_root="$(cd "$(dirname "$0")/../Vendor/Mole" && pwd)"
+case "${1:-}" in
+clean)
+    if [[ "${2:-user}" == system ]]; then
+        [[ $EUID -eq 0 ]] || exit 77
+        _jing_mole_bin_dir="$mole_root/bin"
+        _jing_mole_src_body="$(/usr/bin/awk '
+            NR <= 15 && $0 == "if [[ \"$EUID\" -eq 0 ]]; then" { skip_euid = 1; next }
+            skip_euid && $0 == "fi" { skip_euid = 0; next }
+            skip_euid { next }
+            $0 == "SCRIPT_DIR=\"$(cd \"$_mole_dir\" && pwd)\"" { print "SCRIPT_DIR=\"$_jing_mole_bin_dir\""; next }
+            $0 == "if [[ \"${BASH_SOURCE[0]}\" == \"$0\" ]]; then" { skip_main = 1; next }
+            skip_main && $0 == "fi" { skip_main = 0; next }
+            skip_main { next }
+            { print }
+        ' "$mole_root/bin/clean.sh")"
+        eval "$_jing_mole_src_body"
+        unset _jing_mole_src_body _jing_mole_bin_dir
+        trap 'declare -F cleanup_temp_files > /dev/null 2>&1 && cleanup_temp_files 2> /dev/null || true' EXIT
+        SYSTEM_CLEAN=true
+        DRY_RUN=true
+        export MOLE_DRY_RUN=1
+        adopt_sudo_session() { return 0; }
+        check_tcc_permissions() { :; }
+        start_legacy_analyzer_cache_sweep() { :; }
+        MOLE_USER_HOME="$HOME"
+        load_mole_whitelist "$HOME" || exit 1
+        CLEAN_PREVIEW_FINAL_FILE=$(create_temp_file)
+        start_cleanup
+        start_section "System"
+        rc=0
+        clean_deep_system || rc=$?
+        end_section
+        [[ $rc -eq 0 && ${MOLE_CLEAN_CANCEL_STATUS:-0} -eq 0 ]] || exit 1
+    else
+        source "$mole_root/bin/clean.sh"
+        # Do not replace an existing CLI preview, adopt sudo or run permission probes.
+        adopt_sudo_session() { return 1; }
+        check_tcc_permissions() { :; }
+        start_legacy_analyzer_cache_sweep() { :; }
+        CLEAN_PREVIEW_FINAL_FILE=$(create_temp_file)
+        start_cleanup
+        case "${2:-user}" in
+            user)
+                start_section "User essentials"
+                rc=0
+                clean_user_essentials || rc=$?
+                if [[ $rc -eq 0 && ${MOLE_CLEAN_CANCEL_STATUS:-0} -eq 0 ]]; then
+                    clean_finder_metadata || rc=$?
+                fi
+                end_section
+                [[ $rc -eq 0 && ${MOLE_CLEAN_CANCEL_STATUS:-0} -eq 0 ]] || exit 1
+                ;;
+            full)
+                source "$mole_root/../../Engine/running-bridge.sh"
+                jing_install_running_hooks
+                rc=0
+                perform_cleanup || rc=$?
+                [[ $rc -eq 0 ]] || exit "$rc"
+                source "$mole_root/../../Engine/purge-bridge.sh"
+                jing_source_mole_purge_lib "$mole_root"
+                jing_emit_purge_targets_to_ledger ""
+                source "$mole_root/../../Engine/installer-bridge.sh"
+                jing_emit_installer_targets_to_ledger "" || exit "$?"
+                jing_prioritize_review_sections_in_ledger || exit "$?"
+                ;;
+            *) exit 64 ;;
+        esac
+    fi
+    [[ -f "$CLEAN_PREVIEW_LEDGER_FILE" ]] || exit 1
+    if [[ ${3:-} == --apply && $2 == user ]]; then
+        source "$mole_root/../../Engine/review.sh"
+        jing_review
+    elif [[ ${2:-} == full ]]; then
+        jing_clean_records=$(create_temp_file)
+        emit_deduplicated_dry_run_ledger > "$jing_clean_records"
+        cat "$jing_clean_records" >&3
+        jing_emit_running_locked_records "$jing_clean_records" >&3
+    else
+        emit_deduplicated_dry_run_ledger >&3
+    fi
+    ;;
+uninstall)
+    export MOLE_DELETE_MODE=trash MOLE_CURRENT_COMMAND=uninstall
+    source "$mole_root/bin/uninstall.sh"
+    jing_preview_uninstall_app "$2"
     ;;
 *) exit 64 ;;
 esac

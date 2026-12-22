@@ -1453,12 +1453,40 @@ fi
 # 5. Re-fetch authoritative 6-field candidates from sibling preview.sh.
 preview_file=$(create_temp_file) || { echo 'Failed to create temporary file for preview' >&2; exit 1; }
 preview_rc=0
+cask_meta_file=""
+if [[ "$remove_app" == true ]]; then
+    cask_meta_file=$(create_temp_file) || exit 1
+    register_temp_file "$cask_meta_file"
+fi
 if [[ "$privileged" == true ]]; then
+    # sudo closes descriptors above 2. Pass the already-open private file
+    # through unused stdin, then restore stdin before any discovery probe.
     /usr/bin/sudo -n -u "$SUDO_USER" \
         /usr/bin/env HOME="$home_root" PATH="$PATH" MOLE_DRY_RUN=1 HOMEBREW_NO_AUTO_UPDATE=1 \
-        /bin/bash "$preview_script" uninstall "$target_app" > "$preview_file" || preview_rc=$?
+        JING_PREVIEW_SKIP_SIZES=1 /bin/bash -c '
+            if [[ "$3" == true ]]; then
+                exec 4>&0
+                export JING_PREVIEW_CASK_META_FILE=/dev/fd/4
+            fi
+            exec /bin/bash "$1" uninstall "$2" < /dev/null
+        ' _ "$preview_script" "$target_app" "$remove_app" 0<> "${cask_meta_file:-/dev/null}" > "$preview_file" || preview_rc=$?
 else
-    MOLE_DRY_RUN=1 /bin/bash "$preview_script" uninstall "$target_app" > "$preview_file" || preview_rc=$?
+    # Keep errexit active within preview (an enclosing || disables it).
+    set +e
+    (
+        set -e
+        JING_PREVIEW_LIBRARY_ONLY=1 source "$preview_script"
+        MOLE_DRY_RUN=1 JING_PREVIEW_SKIP_SIZES=1 JING_PREVIEW_SKIP_SYSTEM=1 \
+            JING_PREVIEW_CASK_META_FILE="$cask_meta_file" \
+            jing_preview_uninstall_app "$target_app" 3>"$preview_file" 1>&2
+    )
+    preview_rc=$?
+    set -e
+fi
+preview_cask_meta=""
+if [[ -n "$cask_meta_file" ]]; then
+    IFS= read -r preview_cask_meta < "$cask_meta_file" || preview_cask_meta=""
+    rm -f -- "$cask_meta_file" || true
 fi
 if mole_rc_timeout_or_signal "$preview_rc"; then
     exit "$preview_rc"
@@ -1615,13 +1643,23 @@ if [[ "$remove_app" == true ]]; then
     detected_single_brew=false
     if declare -f get_brew_cask_name > /dev/null 2>&1; then
         brew_rc=0
-        detected_cask=""
-        detected_cask=$(get_brew_cask_name "$target_app" 2> /dev/null 3>&-) || brew_rc=$?
+        detected_cask="${preview_cask_meta#*|}"
+        shared_cask_rc=""
+        # batch.sh propagates every detection error except rc=1 (not installed).
+        case "$preview_cask_meta" in
+            none\|) brew_rc=1 ;;
+            single\|?*) shared_cask_rc=1 ;;
+            shared\|?*) shared_cask_rc=0 ;;
+            unverifiable\|?*) shared_cask_rc=2 ;;
+            *) detected_cask=$(get_brew_cask_name "$target_app" 2> /dev/null 3>&-) || brew_rc=$? ;;
+        esac
         if mole_rc_timeout_or_signal "$brew_rc"; then
             exit "$brew_rc"
         elif [[ $brew_rc -eq 0 && -n "$detected_cask" ]]; then
-            shared_cask_rc=0
-            cask_has_other_apps "$detected_cask" "$target_app" || shared_cask_rc=$?
+            if [[ -z "$shared_cask_rc" ]]; then
+                shared_cask_rc=0
+                cask_has_other_apps "$detected_cask" "$target_app" || shared_cask_rc=$?
+            fi
             if mole_rc_timeout_or_signal "$shared_cask_rc"; then
                 exit "$shared_cask_rc"
             elif [[ $shared_cask_rc -eq 0 ]]; then
@@ -2060,6 +2098,7 @@ fi
 
 MOLE_DRY_RUN=0 log_operation_session_start uninstall
 trashed_count=0
+post_teardown_pid=""
 
 # 10. Execute app bundle removal first when selected.
 if [[ "$remove_app" == true && -z "${item_status[$app_req_index]}" ]]; then
@@ -2229,93 +2268,289 @@ if [[ "$remove_app" == true && -z "${item_status[$app_req_index]}" ]]; then
     fi
     trashed_count=$((trashed_count + 1))
 
-    # Best-effort upstream post-removal teardown (never blocks leftover cleanup,
-    # never writes to fd 3).
+    # Boot out helpers before removing their data. The remaining OS updates
+    # are best effort and must not hold the receipt or osascript pipes open.
     if [[ "${MOLE_TEST_MODE:-0}" != "1" && "${MOLE_TEST_NO_AUTH:-0}" != "1" ]]; then
-        teardown_bundle_id="$expected_bundle_id"
         dock_target="${target_app}|${expected_bundle_id}"
-        if [[ "$sibling_shared" == true ]]; then
-            teardown_bundle_id="unknown"
-            dock_target="$target_app"
-        fi
-        if [[ "$privileged" == true ]]; then
-            # Run user-session teardown under $SUDO_USER so user plists (e.g. Dock)
-            # and LaunchServices state are never rewritten as root.
+        [[ "$sibling_shared" != true ]] || dock_target="$target_app"
+        if [[ "$sibling_shared" != true && -n "$login_item_helpers" ]]; then
             td_rc=0
-            /usr/bin/sudo -n -u "$SUDO_USER" \
-                /usr/bin/env HOME="$home_root" PATH="$PATH" MOLE_DRY_RUN=0 \
+            if [[ "$privileged" == true ]]; then
+                /usr/bin/sudo -n -u "$SUDO_USER" \
+                    /usr/bin/env HOME="$home_root" PATH="$PATH" MOLE_DRY_RUN=0 \
                     MOLE_DELETE_MODE=trash MOLE_CURRENT_COMMAND=uninstall HOMEBREW_NO_AUTO_UPDATE=1 \
-                /bin/bash -c '
-                    set -euo pipefail
-                    source "$1/bin/uninstall.sh"
-                    _label="$2"; _ebid="$3"; _sib="$4"; _lhelpers="$5"; _dock="$6"
-                    if [[ "$_sib" != true ]] && declare -F remove_login_item > /dev/null 2>&1; then
-                        remove_login_item "$_label" "$_ebid" || true
-                    fi
-                    if [[ "$_sib" != true && -n "$_lhelpers" ]] && declare -F bootout_login_item_helpers > /dev/null 2>&1; then
-                        bootout_login_item_helpers "$_lhelpers" || true
-                    fi
-                    declare -F remove_apps_from_dock > /dev/null 2>&1 && { remove_apps_from_dock "$_dock" || true; }
-                    declare -F refresh_launch_services_after_uninstall > /dev/null 2>&1 && { refresh_launch_services_after_uninstall || true; }
-                ' _ "$mole_root" "$app_label" "$expected_bundle_id" \
-                    "$sibling_shared" "$login_item_helpers" "$dock_target" >&2 3>&- || td_rc=$?
+                    /bin/bash -c '
+                        source "$1/bin/uninstall.sh"
+                        if declare -F bootout_login_item_helpers >/dev/null; then
+                            bootout_login_item_helpers "$2"
+                        fi
+                    ' _ "$mole_root" "$login_item_helpers" >&2 3>&- || td_rc=$?
+            elif declare -F bootout_login_item_helpers >/dev/null; then
+                bootout_login_item_helpers "$login_item_helpers" >&2 3>&- || td_rc=$?
+            fi
             if [[ $td_rc -ge 128 ]]; then
                 MOLE_DRY_RUN=0 log_operation_session_end uninstall "$trashed_count" 0
                 exit "$td_rc"
             fi
-            if [[ "${item_status[$app_req_index]}" == "uninstalled" ]]; then
-                (
-                    /usr/bin/sudo -n -u "$SUDO_USER" \
+        fi
+
+        # Run login-item, Dock, and LaunchServices cleanup concurrently with
+        # Step 11 leftovers, then await completion before emit_receipts so
+        # delayed cleanup can never race a subsequent reinstall.
+        jing_post_uninstall() {
+            local sib="$1" label="$2" bid="$3" dock="$4" app="$5"
+            if [[ "$sib" != true && ! -e "$app" && ! -L "$app" ]] &&
+                declare -F remove_login_item >/dev/null; then
+                remove_login_item "$label" "$bid" || true
+            fi
+            if [[ ! -e "$app" && ! -L "$app" ]] &&
+                declare -F remove_apps_from_dock >/dev/null; then
+                remove_apps_from_dock "$dock" || true
+            fi
+            if declare -F refresh_launch_services_after_uninstall >/dev/null; then
+                refresh_launch_services_after_uninstall || true
+            fi
+        }
+        (
+            export MOLE_DRY_RUN=0
+            set -- "$sibling_shared" "$app_label" "$expected_bundle_id" "$dock_target" "$target_app"
+            if [[ "$privileged" == true ]]; then
+                exec /usr/bin/sudo -n -u "$SUDO_USER" \
+                    /usr/bin/env HOME="$home_root" PATH="$PATH" MOLE_DRY_RUN=0 \
+                    MOLE_DELETE_MODE=trash MOLE_CURRENT_COMMAND=uninstall HOMEBREW_NO_AUTO_UPDATE=1 \
+                    /bin/bash -c "$(declare -f jing_post_uninstall)"'
+                        source "$1/bin/uninstall.sh"
+                        shift
+                        jing_post_uninstall "$@"
+                    ' _ "$mole_root" "$@"
+            fi
+            jing_post_uninstall "$@"
+        ) < /dev/null >&2 3>&- &
+        post_teardown_pid=$!
+
+        if [[ "${item_status[$app_req_index]}" == "uninstalled" ]]; then
+            (
+                trap '' HUP
+                if [[ "$privileged" == true ]]; then
+                    exec /usr/bin/sudo -n -u "$SUDO_USER" \
                         /usr/bin/env HOME="$home_root" PATH="$PATH" \
                         HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_NO_AUTO_UPDATE=1 NONINTERACTIVE=1 \
-                        brew autoremove > /dev/null 2>&1 || true
-                ) > /dev/null 2>&1 < /dev/null 3>&- &
-                disown $! 2> /dev/null || true
-            fi
-        else
-            if [[ "$sibling_shared" != true ]] && declare -F remove_login_item > /dev/null 2>&1; then
-                td_rc=0
-                remove_login_item "$app_label" "$expected_bundle_id" >&2 3>&- || td_rc=$?
-                if [[ $td_rc -ge 128 ]]; then
-                    MOLE_DRY_RUN=0 log_operation_session_end uninstall "$trashed_count" 0
-                    exit "$td_rc"
-                fi
-            fi
-            if [[ "$sibling_shared" != true && -n "$login_item_helpers" ]] &&
-                declare -F bootout_login_item_helpers > /dev/null 2>&1; then
-                td_rc=0
-                bootout_login_item_helpers "$login_item_helpers" >&2 3>&- || td_rc=$?
-                if [[ $td_rc -ge 128 ]]; then
-                    MOLE_DRY_RUN=0 log_operation_session_end uninstall "$trashed_count" 0
-                    exit "$td_rc"
-                fi
-            fi
-            if declare -F remove_apps_from_dock > /dev/null 2>&1; then
-                td_rc=0
-                remove_apps_from_dock "$dock_target" >&2 3>&- || td_rc=$?
-                if [[ $td_rc -ge 128 ]]; then
-                    MOLE_DRY_RUN=0 log_operation_session_end uninstall "$trashed_count" 0
-                    exit "$td_rc"
-                fi
-            fi
-            if declare -F refresh_launch_services_after_uninstall > /dev/null 2>&1; then
-                td_rc=0
-                refresh_launch_services_after_uninstall >&2 3>&- || td_rc=$?
-                if [[ $td_rc -ge 128 ]]; then
-                    MOLE_DRY_RUN=0 log_operation_session_end uninstall "$trashed_count" 0
-                    exit "$td_rc"
-                fi
-            fi
-            if [[ "${item_status[$app_req_index]}" == "uninstalled" ]]; then
-                (
+                        brew autoremove
+                else
                     HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_NO_AUTO_UPDATE=1 NONINTERACTIVE=1 \
-                        run_with_timeout "$MOLE_TIMEOUT_DISK_VERIFY_SEC" brew autoremove > /dev/null 2>&1 || true
-                ) > /dev/null 2>&1 < /dev/null 3>&- &
-                disown $! 2> /dev/null || true
-            fi
+                        run_with_timeout "$MOLE_TIMEOUT_DISK_VERIFY_SEC" brew autoremove || true
+                fi
+            ) < /dev/null > /dev/null 2>&1 3>&- &
+            disown "$!" 2>/dev/null || true
         fi
     fi
 fi
+
+check_selected_children() {
+    local idx="$1" cj d_idx d_path d_stamp d_rc
+    local p_lower="${req_paths_lower[$idx]}"
+    # If selected children sit inside this directory, verify none changed or were skipped before moving parent.
+    child_changed=false
+    cj=0
+    while [[ $cj -lt ${#ready_leftovers[@]} ]]; do
+        d_idx="${ready_leftovers[$cj]}"
+        if [[ $d_idx -ne $idx && "${req_paths_lower[$d_idx]}" == "$p_lower/"* ]]; then
+            if [[ -n "${item_status[$d_idx]}" ]]; then
+                if [[ "${item_status[$d_idx]}" != "trashed" ]]; then
+                    child_changed=true
+                fi
+                cj=$((cj + 1))
+                continue
+            fi
+            d_path="${req_paths[$d_idx]}"
+            if [[ ! -e "$d_path" && ! -L "$d_path" ]]; then
+                mark_item "$d_idx" skipped missing
+                child_changed=true
+            else
+                d_stamp="" d_rc=0
+                d_stamp=$(mole_deletion_identity "$d_path") || d_rc=$?
+                if mole_rc_timeout_or_signal "$d_rc"; then
+                    [[ -z "${post_teardown_pid:-}" ]] || wait "$post_teardown_pid" 2>/dev/null || true
+                    MOLE_DRY_RUN=0 log_operation_session_end uninstall "$trashed_count" 0
+                    exit "$d_rc"
+                fi
+                if [[ $d_rc -ne 0 || "$d_stamp" != "${req_stamps[$d_idx]}" ]]; then
+                    mark_item "$d_idx" skipped changed
+                    child_changed=true
+                fi
+            fi
+        fi
+        cj=$((cj + 1))
+    done
+}
+
+mark_moved_descendants() {
+    local idx="$1" cj d_idx
+    local p_lower="${req_paths_lower[$idx]}"
+    # Any validated selected descendant moved inside this parent is now trashed.
+    cj=0
+    while [[ $cj -lt ${#ready_leftovers[@]} ]]; do
+        d_idx="${ready_leftovers[$cj]}"
+        if [[ $d_idx -ne $idx && -z "${item_status[$d_idx]}" && "${req_paths_lower[$d_idx]}" == "$p_lower/"* ]]; then
+            if [[ ! -e "${req_paths[$d_idx]}" && ! -L "${req_paths[$d_idx]}" ]]; then
+                mark_item "$d_idx" trashed ok
+                trashed_count=$((trashed_count + 1))
+            fi
+        fi
+        cj=$((cj + 1))
+    done
+}
+
+# Re-verify full dev:ino:mtime stamp, selected children, and app absence
+# immediately before each individual move inside _mole_move_to_trash_batch.
+_jing_batch_verify_item_before_move() {
+    [[ "${jing_batch_active:-0}" == 1 ]] || return 0
+    local p="$1" b_idx matched=-1 cur_stamp="" id_rc=0 child_changed=false
+    _mole_expected_path_absent "${jing_batch_absent:-}" || return "$MOLE_ERR_APP_REAPPEARED"
+    for b_idx in "${jing_batch_indices[@]}"; do
+        if [[ "${req_paths[$b_idx]}" == "$p" ]]; then
+            matched="$b_idx"
+            break
+        fi
+    done
+    [[ $matched -ge 0 ]] || return 1
+    if [[ ! -e "$p" && ! -L "$p" ]]; then
+        mark_item "$matched" skipped missing
+        return 1
+    fi
+    cur_stamp=$(mole_deletion_identity "$p") || id_rc=$?
+    if mole_rc_timeout_or_signal "$id_rc"; then
+        return "$id_rc"
+    fi
+    if [[ $id_rc -ne 0 || "$cur_stamp" != "${req_stamps[$matched]}" ]]; then
+        mark_item "$matched" skipped changed
+        return 1
+    fi
+    check_selected_children "$matched"
+    if [[ "$child_changed" == true ]]; then
+        mark_item "$matched" skipped changed
+        return 1
+    fi
+    return 0
+}
+
+# Mole's batch API binds parent and target dev:ino, but does not re-check mtime,
+# selected children, or mole_delete's absent-app argument immediately before
+# each move. Enforce all three at the final move boundary.
+install_batch_move_guard() {
+    local definition
+    if [[ -n "${MOLE_TEST_TRASH_DIR:-}" &&
+        ( "${MOLE_TEST_MODE:-0}" == 1 || "${MOLE_TEST_NO_AUTH:-0}" == 1 ) ]]; then
+        definition=$(declare -f _mole_trash_target_still_safe) || return 1
+        eval "${definition/#_mole_trash_target_still_safe/_jing_original_trash_safe}"
+        _mole_trash_target_still_safe() {
+            _jing_original_trash_safe "$@" || return $?
+            _jing_batch_verify_item_before_move "$1" || return $?
+        }
+    else
+        definition=$(declare -f _mole_move_path_to_user_trash) || return 1
+        eval "${definition/#_mole_move_path_to_user_trash/_jing_original_user_trash}"
+        _mole_move_path_to_user_trash() {
+            if [[ "${jing_batch_active:-0}" == 1 && $# -eq 5 ]]; then
+                _jing_batch_verify_item_before_move "$1" || return $?
+                if [[ -n "${jing_batch_absent:-}" ]]; then
+                    _jing_original_user_trash "$@" "" "$jing_batch_absent"
+                else
+                    _jing_original_user_trash "$@"
+                fi
+            else
+                _jing_original_user_trash "$@"
+            fi
+        }
+    fi
+}
+
+# Queue one contiguous run. Leave unconfirmed entries pending for the
+# original loop, which revalidates children and obtains per-item refusals.
+batch_ready_leftovers() {
+    local pos="$1" idx p p_lower child_changed parent stamp rc moved
+    local -a indices=()
+    local -a _MOLE_TRASH_BATCH_SNAPSHOT_PATHS=() _MOLE_TRASH_BATCH_SNAPSHOT_PARENTS=()
+    local -a _MOLE_TRASH_BATCH_SNAPSHOT_PARENT_IDS=() _MOLE_TRASH_BATCH_SNAPSHOT_TARGET_IDS=()
+    local -a _MOLE_TRASH_BATCH_MOVED_PATHS=()
+    local jing_batch_absent="$absent_arg"
+    local jing_batch_active=0
+    local -a jing_batch_indices=()
+    local MOLE_DRY_RUN=0
+    batch_until=$((pos + 1))
+    while [[ $pos -lt ${#ready_leftovers[@]} ]]; do
+        idx="${ready_leftovers[$pos]}"
+        p="${req_paths[$idx]}"
+        p_lower="${req_paths_lower[$idx]}"
+        # Step 2 uses "normal" for untagged requests.
+        [[ -z "${item_status[$idx]}" && "${item_kind_tag[$idx]}" == normal &&
+            "$p" == "$home_root/"* && ! -L "$p" && -O "$p" ]] || break
+        if [[ ${#indices[@]} -gt 0 ]]; then
+            for parent in "${indices[@]}"; do
+                [[ "$p_lower" != "${req_paths_lower[$parent]}/"* ]] || break 2
+            done
+        fi
+        _mole_path_requires_direct_trash "$p" && break
+        check_selected_children "$idx"
+        if [[ "$child_changed" == true ]] || ! _mole_expected_path_absent "$absent_arg"; then
+            mark_item "$idx" skipped changed
+            break
+        fi
+        validate_path_for_deletion "$p" || break
+        _mole_snapshot_path_identity "$p" || break
+        rc=0
+        stamp=$(mole_deletion_identity "$p") || rc=$?
+        if mole_rc_timeout_or_signal "$rc"; then
+            [[ -z "${post_teardown_pid:-}" ]] || wait "$post_teardown_pid" 2>/dev/null || true
+            log_operation_session_end uninstall "$trashed_count" 0
+            exit "$rc"
+        fi
+        if [[ $rc -ne 0 || "$stamp" != "${req_stamps[$idx]}" ||
+            "${stamp%:*}" != "$_MOLE_PATH_SNAPSHOT_TARGET_ID" ]]; then
+            mark_item "$idx" skipped changed
+            break
+        fi
+        [[ ! -L "$p" ]] || break
+        indices+=("$idx")
+        _MOLE_TRASH_BATCH_SNAPSHOT_PATHS+=("$p")
+        _MOLE_TRASH_BATCH_SNAPSHOT_PARENTS+=("$_MOLE_PATH_SNAPSHOT_PARENT")
+        _MOLE_TRASH_BATCH_SNAPSHOT_PARENT_IDS+=("$_MOLE_PATH_SNAPSHOT_PARENT_ID")
+        _MOLE_TRASH_BATCH_SNAPSHOT_TARGET_IDS+=("$_MOLE_PATH_SNAPSHOT_TARGET_ID")
+        pos=$((pos + 1))
+        batch_until=$pos
+    done
+    [[ ${#indices[@]} -gt 0 ]] || return 0
+    _mole_expected_path_absent "$absent_arg" || return 0
+    jing_batch_indices=("${indices[@]}")
+    jing_batch_active=1
+    rc=0
+    _mole_move_to_trash_batch "${_MOLE_TRASH_BATCH_SNAPSHOT_PATHS[@]}" || rc=$?
+    jing_batch_active=0
+    jing_batch_indices=()
+    _MOLE_TRASH_BATCH_SNAPSHOT_PATHS=() _MOLE_TRASH_BATCH_SNAPSHOT_PARENTS=()
+    _MOLE_TRASH_BATCH_SNAPSHOT_PARENT_IDS=() _MOLE_TRASH_BATCH_SNAPSHOT_TARGET_IDS=()
+    if [[ ${#_MOLE_TRASH_BATCH_MOVED_PATHS[@]} -gt 0 ]]; then
+        for moved in "${_MOLE_TRASH_BATCH_MOVED_PATHS[@]}"; do
+            for idx in "${indices[@]}"; do
+                [[ "${req_paths[$idx]}" == "$moved" && -z "${item_status[$idx]}" ]] || continue
+                mark_item "$idx" trashed ok
+                trashed_count=$((trashed_count + 1))
+                if declare -F _mole_delete_log >/dev/null; then
+                    _mole_delete_log trash 0 ok "$moved"
+                fi
+                log_operation uninstall TRASHED "$moved" batch
+                mark_moved_descendants "$idx"
+                break
+            done
+        done
+    fi
+    if mole_rc_timeout_or_signal "$rc"; then
+        [[ -z "${post_teardown_pid:-}" ]] || wait "$post_teardown_pid" 2>/dev/null || true
+        log_operation_session_end uninstall "$trashed_count" 0
+        exit "$rc"
+    fi
+    return 0
+}
 
 # 11. Collect remaining ready leftovers and sort shallow-before-deep.
 declare -a ready_leftovers=()
@@ -2361,6 +2596,7 @@ if [[ ${#ready_leftovers[@]} -gt 0 ]]; then
             _MOLE_UNINSTALL_SELECTED_SELECTOR="$expected_jetbrains_selector" \
             uninstall_live_bundle_has_other_install "$expected_bundle_id" "$target_app" || live_sib_rc=$?
         if [[ $live_sib_rc -ge 128 ]]; then
+            [[ -z "${post_teardown_pid:-}" ]] || wait "$post_teardown_pid" 2>/dev/null || true
             MOLE_DRY_RUN=0 log_operation_session_end uninstall "$trashed_count" 0
             exit "$live_sib_rc"
         elif [[ $live_sib_rc -ne 1 ]]; then
@@ -2396,42 +2632,25 @@ if [[ ${#ready_leftovers[@]} -gt 0 ]]; then
         absent_arg=""
         [[ "$remove_app" != true ]] || absent_arg="$target_app"
 
+        batch_until=0
+        if [[ "$privileged" == true || "$trash_remnants" == true ]]; then
+            batch_until=${#ready_leftovers[@]}
+        else
+            install_batch_move_guard
+        fi
         li=0
         while [[ $li -lt ${#ready_leftovers[@]} ]]; do
             idx="${ready_leftovers[$li]}"
+            if [[ $li -ge $batch_until && -z "${item_status[$idx]}" ]]; then
+                batch_ready_leftovers "$li"
+            fi
             if [[ -n "${item_status[$idx]}" ]]; then
                 li=$((li + 1))
                 continue
             fi
 
             p="${req_paths[$idx]}"
-            p_lower="${req_paths_lower[$idx]}"
-
-            # If selected children sit inside this directory, verify none changed before moving parent.
-            child_changed=false
-            cj=0
-            while [[ $cj -lt ${#ready_leftovers[@]} ]]; do
-                d_idx="${ready_leftovers[$cj]}"
-                if [[ $d_idx -ne $idx && -z "${item_status[$d_idx]}" && "${req_paths_lower[$d_idx]}" == "$p_lower/"* ]]; then
-                    d_path="${req_paths[$d_idx]}"
-                    if [[ ! -e "$d_path" && ! -L "$d_path" ]]; then
-                        mark_item "$d_idx" skipped missing
-                        child_changed=true
-                    else
-                        d_stamp="" d_rc=0
-                        d_stamp=$(mole_deletion_identity "$d_path") || d_rc=$?
-                        if mole_rc_timeout_or_signal "$d_rc"; then
-                            MOLE_DRY_RUN=0 log_operation_session_end uninstall "$trashed_count" 0
-                            exit "$d_rc"
-                        fi
-                        if [[ $d_rc -ne 0 || "$d_stamp" != "${req_stamps[$d_idx]}" ]]; then
-                            mark_item "$d_idx" skipped changed
-                            child_changed=true
-                        fi
-                    fi
-                fi
-                cj=$((cj + 1))
-            done
+            check_selected_children "$idx"
             if [[ "$child_changed" == true ]]; then
                 mark_item "$idx" skipped changed
                 li=$((li + 1))
@@ -2515,23 +2734,16 @@ if [[ ${#ready_leftovers[@]} -gt 0 ]]; then
 
             if [[ "$TRASH_RESULT_STATUS" == "trashed" ]]; then
                 trashed_count=$((trashed_count + 1))
-                # Any validated selected descendant moved inside this parent is now trashed.
-                cj=0
-                while [[ $cj -lt ${#ready_leftovers[@]} ]]; do
-                    d_idx="${ready_leftovers[$cj]}"
-                    if [[ $d_idx -ne $idx && -z "${item_status[$d_idx]}" && "${req_paths_lower[$d_idx]}" == "$p_lower/"* ]]; then
-                        if [[ ! -e "${req_paths[$d_idx]}" && ! -L "${req_paths[$d_idx]}" ]]; then
-                            mark_item "$d_idx" trashed ok
-                            trashed_count=$((trashed_count + 1))
-                        fi
-                    fi
-                    cj=$((cj + 1))
-                done
+                mark_moved_descendants "$idx"
             fi
 
             li=$((li + 1))
         done
     fi
+fi
+
+if [[ -n "$post_teardown_pid" ]]; then
+    wait "$post_teardown_pid" 2>/dev/null || true
 fi
 
 MOLE_DRY_RUN=0 log_operation_session_end uninstall "$trashed_count" 0
