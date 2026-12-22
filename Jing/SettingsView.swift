@@ -1,4 +1,5 @@
 import AppKit
+import AppUpdateKit
 import Observation
 import SwiftUI
 
@@ -13,7 +14,6 @@ struct JingSettingsView: View {
     let canInstallUpdate: @MainActor () -> Bool
     let onRemoveProtectedEntry: (JingProtectedEntry) -> Void
     let onBack: () -> Void
-    private var updater: JingUpdater { JingUpdater.shared }
 
     init(
         preferences: JingPreferences,
@@ -43,6 +43,7 @@ struct JingSettingsView: View {
     @State private var whitelistHeaderHovered = false
 
     @State private var isTotemHovering = false
+    @State private var updateNotesExpanded = false
     @State private var updatePrefsExpanded = false
     @State private var creditsExpanded = false
     @State private var installDeferredNoteVisible = false
@@ -129,7 +130,7 @@ struct JingSettingsView: View {
             }
         }
         .observingHushwoodWindowVisibility()
-        .onChange(of: updater.phase) { _, _ in
+        .onChange(of: JingUpdates.updater.phase) { _, _ in
             installDeferredNoteVisible = false
         }
         .onAppear {
@@ -363,35 +364,61 @@ struct JingSettingsView: View {
             colophonHeaderRow
 
             VStack(alignment: .leading, spacing: 10) {
+                releaseNotesTray
+
                 ColophonMistDisclosureTray(
                     title: String(localized: "更新偏好"),
-                    summary: preferences.autoUpdateEnabled ? String(localized: "自动检查") : String(localized: "手动检查"),
+                    summary: "\(preferences.autoUpdateEnabled ? String(localized: "自动更新") : String(localized: "手动检查")) · \(JingUpdates.checker.channel.title)",
                     isExpanded: updatePrefsExpanded,
                     onToggle: { updatePrefsExpanded.toggle() }
                 ) {
-                    HStack(alignment: .center, spacing: 16) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("自动检查更新")
-                                .font(JingType.settingTitle)
-                                .foregroundStyle(JingTheme.inkPrimary(scheme))
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack(alignment: .center, spacing: 16) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("自动更新")
+                                    .font(JingType.settingTitle)
+                                    .foregroundStyle(JingTheme.inkPrimary(scheme))
 
-                            Text(
-                                preferences.autoUpdateEnabled
-                                    ? String(localized: "Jing 会在后台向 GitHub 查询最新版本，仅在你点击后才会安装")
-                                    : String(localized: "仅在点击「检查更新」时向 GitHub 查询最新版本，点击后才会安装")
-                            )
-                            .font(JingType.caption)
-                            .foregroundStyle(JingTheme.inkSecondary(scheme))
-                            .fixedSize(horizontal: false, vertical: true)
+                                Text(
+                                    preferences.autoUpdateEnabled
+                                        ? String(localized: "在后台下载新版本，并在退出 Jing 或窗口关闭且空闲时安装")
+                                        : String(localized: "仅在点击「检查更新」时查询新版本，由你决定何时下载和安装")
+                                )
+                                .font(JingType.caption)
+                                .foregroundStyle(JingTheme.inkSecondary(scheme))
+                                .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                            Toggle("", isOn: Bindable(preferences).autoUpdateEnabled)
+                                .labelsHidden()
+                                .toggleStyle(.switch)
+                                .controlSize(.small)
+                                .tint(JingTheme.inkPrimary(scheme).opacity(scheme == .dark ? 0.72 : 0.60))
+                                .accessibilityLabel("自动更新")
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
 
-                        Toggle("", isOn: Bindable(preferences).autoUpdateEnabled)
-                            .labelsHidden()
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                            .tint(JingTheme.inkPrimary(scheme).opacity(scheme == .dark ? 0.72 : 0.60))
-                            .accessibilityLabel("自动检查更新")
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(alignment: .center, spacing: 16) {
+                                Text("更新通道")
+                                    .font(JingType.settingTitle)
+                                    .foregroundStyle(JingTheme.inkPrimary(scheme))
+                                Spacer(minLength: 12)
+                                JingSegmentedPicker(
+                                    selection: Binding(
+                                        get: { JingUpdates.checker.channel },
+                                        set: { JingUpdates.channel = $0 }
+                                    ),
+                                    options: UpdateChannel.allCases.map { ($0, $0.title) }
+                                )
+                                .frame(width: 210)
+                                .disabled(updateInProgress)
+                            }
+                            Text("预览版和测试版会更早收到新功能，但可能不够稳定")
+                                .font(JingType.caption)
+                                .foregroundStyle(JingTheme.inkSecondary(scheme))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                     .padding(.top, 2)
                 }
@@ -427,12 +454,12 @@ struct JingSettingsView: View {
                         .font(JingType.sheetTitle)
                         .foregroundStyle(JingTheme.inkPrimary(scheme))
 
-                    Text(verbatim: normalizedVersion(updater.currentVersion))
+                    Text(verbatim: JingUpdates.installedVersion)
                         .font(.system(size: 13.5, weight: .regular))
                         .monospacedDigit()
                         .foregroundStyle(JingTheme.inkSecondary(scheme))
 
-                    Text(verbatim: "(\(updater.currentBuild))")
+                    Text(verbatim: "(\(JingUpdates.installedBuild))")
                         .font(JingType.secondary)
                         .monospacedDigit()
                         .foregroundStyle(JingTheme.inkSecondary(scheme))
@@ -451,31 +478,85 @@ struct JingSettingsView: View {
         .padding(.vertical, 4)
     }
 
+    private var updateInProgress: Bool {
+        switch JingUpdates.updater.phase {
+        case .downloading, .verifying, .installing: true
+        case .idle, .ready, .failed: false
+        }
+    }
+
+    @ViewBuilder
+    private var releaseNotesTray: some View {
+        let language = Bundle.main.preferredLocalizations.first ?? "en"
+        if let notes = JingUpdates.releaseNotes(languageCode: language) {
+            ColophonMistDisclosureTray(
+                title: String(localized: "更新内容"),
+                summary: notes.version,
+                isExpanded: updateNotesExpanded,
+                onToggle: { updateNotesExpanded.toggle() }
+            ) {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(notes.digest.sections) { section in
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(section.category.title)
+                                .font(JingType.settingTitle)
+                                .foregroundStyle(JingTheme.inkPrimary(scheme))
+                            ForEach(Array(section.bullets.enumerated()), id: \.offset) { _, bullet in
+                                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                                    Text(verbatim: "·").accessibilityHidden(true)
+                                    Text(verbatim: bullet)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                .font(JingType.caption)
+                                .foregroundStyle(JingTheme.inkSecondary(scheme))
+                            }
+                        }
+                    }
+                }
+                .padding(.top, 2)
+            }
+        }
+    }
+
     @ViewBuilder
     private var colophonLiveStatusLine: some View {
-        switch updater.phase {
+        switch JingUpdates.status {
         case .idle:
-            Text("检查并安装新版本")
-                .foregroundStyle(JingTheme.inkSecondary(scheme))
-                .fixedSize(horizontal: false, vertical: true)
-
-        case .checking:
-            HStack(spacing: 6) {
-                ProgressView()
-                    .controlSize(.mini)
-                    .scaleEffect(0.75)
-                    .frame(width: 12, height: 12)
-                Text("正在检查更新…")
+            if let notice = JingUpdates.updater.justUpdated {
+                statusDotLine(color: JingTheme.statusSuccess(scheme), text: String(localized: "已更新到 \(notice.version)"))
+            } else {
+                Text("检查并安装新版本")
                     .foregroundStyle(JingTheme.inkSecondary(scheme))
                     .fixedSize(horizontal: false, vertical: true)
             }
 
+        case .checking:
+            activityLine(String(localized: "正在检查更新…"))
+
         case .upToDate:
             statusDotLine(color: JingTheme.statusSuccess(scheme), text: String(localized: "已是最新版本"))
 
-        case .available(let release):
+        case .available(let update):
+            statusDotLine(color: JingTheme.accent(scheme), text: availableUpdateText(update))
+
+        case .downloading(let fraction):
+            VStack(alignment: .leading, spacing: 6) {
+                Text("正在下载更新 · \(Int(round(min(max(fraction, 0), 1) * 100)))%")
+                    .foregroundStyle(JingTheme.inkSecondary(scheme))
+                    .fixedSize(horizontal: false, vertical: true)
+                ColophonSlimProgressBar(progress: fraction)
+                    .frame(maxWidth: 180)
+            }
+
+        case .verifying:
+            activityLine(String(localized: "正在校验更新…"))
+
+        case .ready(let update):
             VStack(alignment: .leading, spacing: 3) {
-                statusDotLine(color: JingTheme.accent(scheme), text: availableUpdateText(release))
+                statusDotLine(
+                    color: JingTheme.statusSuccess(scheme),
+                    text: String(localized: "\(update.version.releaseVersionString) 已就绪，重启后生效")
+                )
                 if installDeferredNoteVisible {
                     Text("请先等待当前操作完成后再安装更新")
                         .font(JingType.caption)
@@ -484,28 +565,28 @@ struct JingSettingsView: View {
                 }
             }
 
-        case .downloading(let progress, let release):
-            VStack(alignment: .leading, spacing: 6) {
-                Text("正在下载 \(normalizedVersion(release.version)) · \(Int(round(min(max(progress, 0), 1) * 100)))%")
-                    .foregroundStyle(JingTheme.inkSecondary(scheme))
-                    .fixedSize(horizontal: false, vertical: true)
-                ColophonSlimProgressBar(progress: progress)
-                    .frame(maxWidth: 180)
-            }
+        case .installing:
+            activityLine(String(localized: "正在安装更新…"))
 
-        case .installing(let release):
-            HStack(spacing: 6) {
-                ProgressView()
-                    .controlSize(.mini)
-                    .scaleEffect(0.75)
-                    .frame(width: 12, height: 12)
-                Text("正在校验并安装 \(normalizedVersion(release.version))…")
-                    .foregroundStyle(JingTheme.inkSecondary(scheme))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+        case .failed(let error):
+            statusDotLine(color: accessibleWarningText(scheme), text: error.message, lineLimit: 5)
 
-        case .failed(let message):
-            statusDotLine(color: accessibleWarningText(scheme), text: message, lineLimit: 5)
+        case .unsupported:
+            Text("当前版本不支持应用内更新")
+                .foregroundStyle(JingTheme.inkSecondary(scheme))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func activityLine(_ text: String) -> some View {
+        HStack(spacing: 6) {
+            ProgressView()
+                .controlSize(.mini)
+                .scaleEffect(0.75)
+                .frame(width: 12, height: 12)
+            Text(text)
+                .foregroundStyle(JingTheme.inkSecondary(scheme))
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -524,49 +605,50 @@ struct JingSettingsView: View {
         }
     }
 
-    private func normalizedVersion(_ raw: String) -> String {
-        if raw.hasPrefix("v") || raw.hasPrefix("V") {
-            return String(raw.dropFirst())
-        }
-        return raw
-    }
-
-    private func availableUpdateText(_ release: JingReleaseUpdate) -> String {
-        let version = normalizedVersion(release.version)
-        if let size = release.expectedSize, size > 0 {
-            let formattedSize = ByteCountFormatStyle(style: .file).format(size)
-            return String(localized: "发现新版本 \(version) · \(formattedSize)")
-        }
-        return String(localized: "发现新版本 \(version)")
+    private func availableUpdateText(_ update: AvailableUpdate) -> String {
+        let version = update.version.releaseVersionString
+        let formattedSize = ByteCountFormatStyle(style: .file).format(update.feed.size)
+        return String(localized: "发现新版本 \(version) · \(formattedSize)")
     }
 
     @ViewBuilder
     private var colophonUpdateActionControl: some View {
-        switch updater.phase {
+        switch JingUpdates.status {
         case .idle, .upToDate:
             ColophonActionCapsuleButton(String(localized: "检查更新")) {
-                updater.checkForUpdates()
+                JingUpdates.checkNow()
             }
         case .checking:
             ColophonActionCapsuleButton(String(localized: "检查中…"), disabled: true) {}
-        case .installing:
+        case .downloading:
+            ColophonActionCapsuleButton(String(localized: "下载中…"), disabled: true) {}
+        case .verifying, .installing:
             ColophonActionCapsuleButton(String(localized: "安装中…"), disabled: true) {}
         case .available:
-            ColophonActionCapsuleButton(String(localized: "立即更新"), prominent: true) {
-                if updater.installAvailableUpdate(canInstall: canInstallUpdate) {
+            ColophonActionCapsuleButton(String(localized: "下载更新"), prominent: true) {
+                JingUpdates.download()
+            }
+        case .ready:
+            ColophonActionCapsuleButton(String(localized: "重启并更新"), prominent: true) {
+                if canInstallUpdate() {
                     installDeferredNoteVisible = false
-                } else if case .available = updater.phase {
+                    JingUpdates.installAndRelaunch()
+                } else {
                     installDeferredNoteVisible = true
                 }
             }
-        case .downloading:
-            ColophonActionCapsuleButton(String(localized: "取消")) {
-                updater.cancelDownload()
+        case .failed(let error):
+            if error.needsManualDownload {
+                ColophonActionCapsuleButton(String(localized: "打开下载页面"), prominent: true) {
+                    NSWorkspace.shared.open(JingUpdates.releasesURL)
+                }
+            } else {
+                ColophonActionCapsuleButton(String(localized: "重试")) {
+                    JingUpdates.retry()
+                }
             }
-        case .failed:
-            ColophonActionCapsuleButton(String(localized: "重试")) {
-                updater.checkForUpdates()
-            }
+        case .unsupported:
+            ColophonActionCapsuleButton(String(localized: "检查更新"), disabled: true) {}
         }
     }
 }

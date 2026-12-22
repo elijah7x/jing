@@ -11,7 +11,7 @@ No tagged public release has been published yet. Security fixes currently apply 
 
 ## Reporting a Vulnerability
 
-Please do **not** report security vulnerabilities through public GitHub issues, pull requests, or discussions. This includes issues involving privilege elevation (`PrivilegedAuth`), symlink or time-of-check/time-of-use (TOCTOU) path validation, unintended deletion outside selected items, code-signature checks, or update verification (`JingUpdater`).
+Please do **not** report security vulnerabilities through public GitHub issues, pull requests, or discussions. This includes issues involving privilege elevation (`PrivilegedAuth`), symlink or time-of-check/time-of-use (TOCTOU) path validation, unintended deletion outside selected items, code-signature checks, or update verification (`Jing/JingUpdates.swift` and `Packages/AppUpdateKit`).
 
 Report suspected vulnerabilities privately using [GitHub Security Advisories](https://github.com/elijah7x/jing/security/advisories/new).
 

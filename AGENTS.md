@@ -22,6 +22,7 @@ Jing 是面向 macOS 14+ 的开源清理与卸载工具（SwiftUI 图形端 + `b
 - **目录职责**：
   - `Jing/`：SwiftUI / AppKit 图形端、`Jing/Localizable.xcstrings` 与 `Jing/InfoPlist.xcstrings` 本地化资源及 `Jing.entitlements`；构建时将 `Engine/`、`Vendor/` 与 `LICENSE` 打入应用包资源。
   - `Packages/JingCore`：核心模型、Swift 扫描器（清理、应用清单、卸载残留、只读空间占用指引）、选择与白名单保护策略、应用退出（`AppTerminator`）、管理员提权（`PrivilegedAuth`）、`MoleEngine` 进程编排及 CLI 计划目标 `jing-plan`。
+  - `Packages/AppUpdateKit`：由上游同步的共享更新器与版本工具（配置见 `update-kit.json`，Jing 接入层为 `Jing/JingUpdates.swift`）；**禁止就地修改**，须在上游改完后按标签重新同步（见 `Packages/AppUpdateKit/README.md`）。
   - `bin/jing`：命令行入口，输出 JSON 预览或驱动终端交互式清理/卸载。
   - `Engine/`：桥接 `JingCore` 与 `Vendor/Mole` 的预览、提权环境隔离、运行态/项目产物/安装包桥接、实时重扫身份核验及受控执行脚本
     （`preview.sh`、`clean-selected.sh`、`uninstall-selected.sh`、`privileged.sh`、`running-bridge.sh`、`purge-bridge.sh`、`installer-bridge.sh`、`match.sh`、`review.sh`）；其中 `privileged.sh` 由所有 `root` 入口脚本在加载 Mole 库前引入，收紧 `root` 的 `PATH` 为系统目录并将日志与缓存隔离到 `root` 独占状态目录。
@@ -49,6 +50,7 @@ Jing 是面向 macOS 14+ 的开源清理与卸载工具（SwiftUI 图形端 + `b
   正式 Release 分发构建（尤其覆盖安装 `/Applications/Jing.app`）**必须显式使用 Developer ID `5WF7HRPLRX` + Hardened Runtime 签名**；严禁以未签名或 ad-hoc 签名覆盖安装正式应用。
 - **本地公证打包入口**：`scripts/release_notarize.sh`（默认 `NOTARY_PROFILE=Notarize`、`JING_TEAM_ID=5WF7HRPLRX`，产物写到仓库外 `../local-packages/`）；
   预检用 `scripts/release_notarize.sh --check-only`，正式签名/DMG/公证/装订可按需传 `--install`、`--skip-notarize` 或 `--no-wait`（详见 `--help`）。
+- **版本步进**：每次打包都通过 `python3 scripts/bump_version.py patch|minor|major` 步进版本（修复用 `patch`，新增或移除功能用 `minor`）；`build` 仅用于重做同一个未发布版本。更新日志须中英双语，用 `python3 scripts/build_changelog.py --check <版本号|Unreleased>` 校验；预览版与测试版打包传 `--release-version X.Y.Z-preview.N` 或 `-beta.N`。
 - **常用单测与回归测试**：
   ```sh
   swift test --package-path Packages/JingCore

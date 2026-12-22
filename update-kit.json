@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "name": "Jing",
+  "default_target": "macos",
+  "changelog": "CHANGELOG.md",
+  "sync": {
+    "destination": "Packages/AppUpdateKit"
+  },
+  "targets": {
+    "macos": {
+      "label": "Jing",
+      "project_yml": "project.yml",
+      "release_version_key": "JING_RELEASE_VERSION",
+      "git_tag_check": true
+    }
+  },
+  "feed": {
+    "schema": "flat-v1",
+    "urls": [
+      "https://elijah7x.github.io/jing/updates.json",
+      "https://raw.githubusercontent.com/elijah7x/jing/gh-pages/updates.json"
+    ],
+    "minimum_system_version": "14.0",
+    "allowed_download_hosts": [
+      "github.com",
+      "objects.githubusercontent.com",
+      "release-assets.githubusercontent.com"
+    ]
+  }
+}

@@ -29,6 +29,8 @@ Options:
   --install                After notarization and stapling succeed, back up any existing
                            /Applications/Jing.app and atomically install the notarized+stapled
                            Jing.app (refuses if Jing is running; never force-quits or launches).
+  --release-version <ver>  Override JING_RELEASE_VERSION (X.Y.Z, X.Y.Z-preview.N, or X.Y.Z-beta.N,
+                           where X.Y.Z is MARKETING_VERSION).
   --notary-profile <name>  Override NOTARY_PROFILE keychain profile for xcrun notarytool
                            (default: Notarize).
   --team-id <team>         Override JING_TEAM_ID Apple Developer Team ID
@@ -37,6 +39,7 @@ Options:
 
 Environment variables:
   NOTARY_PROFILE           Keychain profile name for xcrun notarytool (default: Notarize).
+  JING_RELEASE_VERSION     Release version override when --release-version is not passed.
   JING_TEAM_ID             Apple Developer Team ID (default: 5WF7HRPLRX).
   JING_SIGNING_IDENTITY    Optional explicit Developer ID Application SHA-1 or full name.
                            Otherwise auto-resolves the single valid identity for the team.
@@ -53,6 +56,7 @@ allow_dirty=0
 do_install=0
 cli_notary_profile=""
 cli_team_id=""
+cli_release_version=""
 
 if [[ "${JING_ALLOW_DIRTY:-0}" == "1" ]]; then
     allow_dirty=1
@@ -78,6 +82,24 @@ while [[ $# -gt 0 ]]; do
             ;;
         --install)
             do_install=1
+            shift
+            ;;
+        --release-version)
+            if [[ $# -lt 2 || -z "$2" ]]; then
+                echo "ERROR: --release-version requires a non-empty value." >&2
+                usage >&2
+                exit 2
+            fi
+            cli_release_version="$2"
+            shift 2
+            ;;
+        --release-version=*)
+            cli_release_version="${1#--release-version=}"
+            if [[ -z "$cli_release_version" ]]; then
+                echo "ERROR: --release-version requires a non-empty value." >&2
+                usage >&2
+                exit 2
+            fi
             shift
             ;;
         --notary-profile)
@@ -293,12 +315,13 @@ if [[ "$allow_dirty" -ne 1 ]]; then
 fi
 
 # Preflight (3): Parse and validate project.yml version and bundle metadata.
-project_meta="$(python3 - "$repo_root/project.yml" <<'PY'
+project_meta="$(python3 - "$repo_root/project.yml" "${cli_release_version:-${JING_RELEASE_VERSION:-}}" <<'PY'
 import re
 import sys
 from pathlib import Path
 
 project_path = Path(sys.argv[1])
+release_override = sys.argv[2]
 if not project_path.is_file():
     sys.stderr.write(f"ERROR: project.yml not found: {project_path}\n")
     sys.exit(1)
@@ -310,6 +333,7 @@ SEMVER_CORE_RE = re.compile(
 )
 POSITIVE_INT_RE = re.compile(r"\A[1-9][0-9]*\Z")
 EXPECTED_BUNDLE_ID = "com.elijah7x.Jing"
+EXPECTED_RELEASE_SETTING = "$(MARKETING_VERSION)"
 
 
 def extract_yaml_setting(key):
@@ -343,6 +367,7 @@ def extract_yaml_setting(key):
 
 bundle_id = extract_yaml_setting("PRODUCT_BUNDLE_IDENTIFIER")
 version = extract_yaml_setting("MARKETING_VERSION")
+project_release = extract_yaml_setting("JING_RELEASE_VERSION")
 build = extract_yaml_setting("CURRENT_PROJECT_VERSION")
 
 if bundle_id != EXPECTED_BUNDLE_ID:
@@ -363,13 +388,37 @@ if not POSITIVE_INT_RE.fullmatch(build):
     )
     sys.exit(1)
 
-print(f"{bundle_id}\t{version}\t{build}")
+if project_release != EXPECTED_RELEASE_SETTING:
+    sys.stderr.write(
+        f"ERROR: JING_RELEASE_VERSION in project.yml must remain {EXPECTED_RELEASE_SETTING!r} "
+        f"(got {project_release!r}); pass --release-version at release time\n"
+    )
+    sys.exit(1)
+
+release_version = release_override or version
+if release_version != version and not re.fullmatch(
+    re.escape(version) + r"-(?:preview|beta)\.[1-9][0-9]*", release_version
+):
+    sys.stderr.write(
+        f"ERROR: Release version ({release_version}) must be '{version}', "
+        f"'{version}-preview.<N>', or '{version}-beta.<N>' (N >= 1, no leading zero)\n"
+    )
+    sys.exit(1)
+
+print(f"{bundle_id}\t{version}\t{release_version}\t{build}")
 PY
 )"
-IFS=$'\t' read -r expected_bundle_id version build_number <<< "$project_meta"
+IFS=$'\t' read -r expected_bundle_id version release_version build_number <<< "$project_meta"
 
-# Preflight (3b): Validate HEAD version tag against MARKETING_VERSION.
-expected_tag="v${version}"
+# Preflight (3a): Validate bilingual release notes. Local builds may still use [Unreleased].
+changelog_target="$release_version"
+if [[ "$skip_notarize" -eq 1 ]] && ! grep -qF "## [$release_version]" "$repo_root/CHANGELOG.md"; then
+    changelog_target="Unreleased"
+fi
+(cd "$repo_root" && python3 scripts/build_changelog.py --check "$changelog_target")
+
+# Preflight (3b): Validate HEAD version tag against the release version.
+expected_tag="v${release_version}"
 head_tags_raw="$(git -C "$repo_root" tag --points-at HEAD 2>/dev/null || true)"
 has_any_tag=0
 has_v_tag=0
@@ -381,7 +430,7 @@ while IFS= read -r tag; do
     if [[ "$tag" == v* ]]; then
         has_v_tag=1
         if [[ "$tag" != "$expected_tag" ]]; then
-            echo "ERROR: HEAD tag '$tag' does not match expected '$expected_tag' (MARKETING_VERSION=$version)." >&2
+            echo "ERROR: HEAD tag '$tag' does not match expected '$expected_tag' (release version $release_version)." >&2
             exit 1
         fi
     fi
@@ -443,10 +492,10 @@ print(candidate)
 PY
 )"
 
-release_dir="$artifacts_root/jing/${version}-${build_number}"
+release_dir="$artifacts_root/jing/${release_version}-${build_number}"
 derived_data="$release_dir/DerivedData"
 stage="$release_dir/DMG"
-dmg="$artifacts_root/Jing-${version}-${build_number}.dmg"
+dmg="$artifacts_root/Jing-${release_version}-${build_number}.dmg"
 app_receipt_path="$release_dir/notary-app-receipt.json"
 app_log_path="$release_dir/notary-app-log.json"
 receipt_path="$release_dir/notary-dmg-receipt.json"
@@ -455,7 +504,7 @@ log_path="$release_dir/notary-dmg-log.json"
 if [[ "$check_only" -eq 1 ]]; then
     echo "PASS: Jing release preflight succeeded"
     echo "  Bundle ID:       $expected_bundle_id"
-    echo "  Version:         $version (build $build_number)"
+    echo "  Version:         $release_version (build $build_number)"
     echo "  Team ID:         $team_id"
     if [[ "$skip_notarize" -eq 1 ]]; then
         echo "  Notarization:    skipped (--skip-notarize)"
@@ -507,7 +556,7 @@ if [[ "$allow_dirty" -ne 1 ]]; then
     fi
 fi
 
-echo "==> Building Jing $version (build $build_number, arm64, Release, team $team_id)"
+echo "==> Building Jing $release_version (build $build_number, arm64, Release, team $team_id)"
 xcodebuild \
     -project "$repo_root/Jing.xcodeproj" \
     -scheme Jing \
@@ -515,6 +564,7 @@ xcodebuild \
     -derivedDataPath "$derived_data" \
     ARCHS=arm64 \
     ONLY_ACTIVE_ARCH=NO \
+    JING_RELEASE_VERSION="$release_version" \
     DEVELOPMENT_TEAM="$team_id" \
     CODE_SIGN_IDENTITY="$identity" \
     CODE_SIGN_STYLE=Manual \
@@ -535,6 +585,7 @@ fi
 info_plist="$app/Contents/Info.plist"
 actual_bundle_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$info_plist")"
 actual_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$info_plist")"
+actual_release_version="$(/usr/libexec/PlistBuddy -c 'Print :JingReleaseVersion' "$info_plist")"
 actual_build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$info_plist")"
 
 if [[ "$actual_bundle_id" != "$expected_bundle_id" ]]; then
@@ -543,6 +594,10 @@ if [[ "$actual_bundle_id" != "$expected_bundle_id" ]]; then
 fi
 if [[ "$actual_version" != "$version" ]]; then
     echo "ERROR: $info_plist CFBundleShortVersionString ($actual_version) differs from expected ($version)." >&2
+    exit 1
+fi
+if [[ "$actual_release_version" != "$release_version" ]]; then
+    echo "ERROR: $info_plist JingReleaseVersion ($actual_release_version) differs from expected ($release_version)." >&2
     exit 1
 fi
 if [[ "$actual_build" != "$build_number" ]]; then
@@ -674,7 +729,7 @@ if [[ "$skip_notarize" -eq 1 ]]; then
     package_and_sign_dmg
     dmg_sha256="$(shasum -a 256 "$dmg" | awk '{print $1}')"
     echo ""
-    echo "==> Local build complete (--skip-notarize): Jing $version (build $build_number)"
+    echo "==> Local build complete (--skip-notarize): Jing $release_version (build $build_number)"
     echo "    Note: notarization and stapling were skipped. Do not distribute an unnotarized DMG."
     echo "    DMG:         $dmg"
     echo "    DMG SHA-256: $dmg_sha256"
@@ -684,7 +739,7 @@ if [[ "$skip_notarize" -eq 1 ]]; then
 fi
 
 if [[ "$wait_for_notarization" -eq 0 ]]; then
-    app_zip="$release_dir/Jing-${version}-${build_number}-app-submit.zip"
+    app_zip="$release_dir/Jing-${release_version}-${build_number}-app-submit.zip"
     rm -f "$app_zip"
     ditto -c -k --keepParent "$app" "$app_zip"
 
@@ -733,7 +788,7 @@ if [[ "$wait_for_notarization" -eq 0 ]]; then
     exit 0
 fi
 
-app_zip="$work_dir/Jing-${version}-${build_number}-app-submit.zip"
+app_zip="$work_dir/Jing-${release_version}-${build_number}-app-submit.zip"
 ditto -c -k --keepParent "$app" "$app_zip"
 notarize_and_wait "$app_zip" "$app_receipt_path" "$app_log_path" "app"
 
@@ -795,7 +850,7 @@ if [[ "$do_install" -eq 1 ]]; then
 fi
 
 echo ""
-echo "==> Release notarization complete: Jing $version (build $build_number)"
+echo "==> Release notarization complete: Jing $release_version (build $build_number)"
 echo "    Notarized DMG:      $dmg"
 echo "    DMG SHA-256:        $dmg_sha256"
 echo "    Notarized App:      $app"

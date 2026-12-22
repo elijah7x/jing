@@ -68,9 +68,9 @@ Interactive commands require a terminal (`TTY`); saved JSON plans cannot authori
 ## Privacy, network and updates
 
 - **No telemetry**: Jing collects no analytics, usage telemetry, or crash reports, and requires no account.
-- **Update checks**: The only automatic network request goes to the GitHub Releases API (`https://api.github.com/repos/elijah7x/jing/releases/latest`) to check for new versions (8 seconds after launch and every 6 hours while running), using an ephemeral `URLSession` with cookies and URL caching disabled.
-- **User control**: Automatic update checks are on by default and can be turned off in **Settings → About → Update Preferences**.
-- **Manual installation**: Nothing is downloaded or installed without a click. When you click to update, Jing downloads the release DMG over HTTPS from GitHub hosts only, verifies file size, SHA-256 digest (when present in the release metadata), bundle identifier, newer version/build, Developer ID code signature, and Gatekeeper (`spctl`) status before replacing the app bundle and relaunching.
+- **Update checks**: The only automatic network requests check for new versions shortly after launch and every 6 hours while running, then download the update if there is one. Jing reads a public `updates.json` from GitHub Pages (or `raw.githubusercontent.com`) and falls back to the GitHub Releases API, using an ephemeral `URLSession` with cookies and URL caching disabled. No device identifier, channel, or usage data is sent.
+- **User control**: Automatic updates are on by default. Turn them off in **Settings → About → Update Preferences** to check, download, and install only when you click. The same place switches between the Stable, Preview, and Beta channels.
+- **Verified installation**: Updates download over HTTPS from GitHub hosts only. Jing verifies file size, SHA-256 digest, bundle identifier, version and build, Developer ID code signature, and Gatekeeper status before anything is replaced. A verified update installs when you quit Jing, when you click **Restart to Update**, or while Jing is idle with its window closed; it never interrupts a scan, clean, or uninstall. If the swap fails, the previous version is restored.
 
 ## Known limits
 
@@ -86,7 +86,7 @@ Interactive commands require a terminal (`TTY`); saved JSON plans cannot authori
 2. Optionally remove Jing's own preferences, caches, and state files:
    - `~/Library/Preferences/com.elijah7x.Jing.plist`
    - `~/Library/Caches/com.elijah7x.Jing`
-   - `~/Library/Application Support/Jing` (created only if an update swap error occurred)
+   - `~/Library/Application Support/Jing` (downloaded updates)
    - `~/Library/Saved Application State/com.elijah7x.Jing.savedState`
 3. `~/.config/mole/whitelist`, `~/.cache/mole`, and `~/Library/Logs/mole` are shared with the Mole CLI. Remove them only if you do not use `mo` or no longer want to keep shared whitelist rules, caches, and logs.
 

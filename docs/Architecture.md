@@ -22,11 +22,13 @@ SwiftUI 界面通过 `JingModel` 管理扫描、选择、保护、提权与回�
 
 ## 更新器流程
 
-`Jing/JingUpdater.swift` 提供仅限 GitHub Releases 的应用更新链路：
+更新由 Hushwood 家族共用的 `Packages/AppUpdateKit` 实现，`Jing/JingUpdates.swift` 只提供 Jing 的配置、界面状态与文案：
 
-- **检查更新**：自动检查默认开启（可在设置中关闭），启动 8 秒后及运行期间每 6 小时使用无 Cookie、无缓存的临时 `URLSession` 请求 `https://api.github.com/repos/elijah7x/jing/releases/latest`，且仅允许重定向至受信任的 HTTPS GitHub 域名。发现更高版本或更高构建号的正式版 DMG 时仅在界面提示，绝不自动下载或安装。
-- **校验与暂存**：用户点击更新后，确认当前应用位于可写目录且不在 App Translocation 路径下，下载 DMG 至 `0700` 私有临时目录，依次校验字节大小与流式 SHA-256 摘要（若发行版资产提供）、只读挂载 DMG 并通过 `ditto` 拷出 `Jing.app`、核对 `Info.plist` 的 `CFBundleIdentifier`（`com.elijah7x.Jing`）与递增版本号/构建号、执行固定 Team ID（`5WF7HRPLRX`）的 `codesign --verify --deep --strict` 校验以及 `spctl --assess --type execute` Gatekeeper 评估。
-- **原子替换**：全部校验通过且当前无正在执行的扫描或清理/卸载任务时，启动独立后台替换脚本等待当前进程退出，在目标卷暂存新包、备份旧包并原子替换 `Jing.app`（失败时自动回滚并写入 `~/Library/Application Support/Jing/update-swap-error.txt` 供下次启动提示），随后重新启动应用。
+- **检查更新**：自动更新默认开启（可在设置中关闭），启动后不久及运行期间每 6 小时检查一次。依次读取 GitHub Pages 与 `raw.githubusercontent.com` 上的 `updates.json`（`gh-pages` 分支，仅含稳定版），并可回退到 GitHub Releases API；预览版和测试版来自 Releases API。
+- **下载与校验**：自动更新开启时在后台下载，关闭时由用户点击下载。仅允许配置中的 GitHub 域名，校验文件大小、SHA-256、Bundle Identifier、版本号与构建号、固定 Team ID（`5WF7HRPLRX`）签名和 Gatekeeper，产物暂存于 `~/Library/Application Support/Jing/Updates`。
+- **安装时机**：退出 Jing 时、用户点击「重启并更新」时，或 Jing 没有可见主窗口、无任务与待查看结果且用户已离开一段时间时。正在扫描或执行清理/卸载时不会安装。
+- **原子替换**：由只依赖 macOS 自带程序的 `/bin/sh` 脚本等待当前进程退出后替换应用，失败时自动恢复旧版。目标目录不可写时，界面提供「打开下载页面」。
+- **版本与发布**：`JingReleaseVersion`（`JING_RELEASE_VERSION`）承载完整版本号，含 `-preview.N` / `-beta.N`；版本步进、双语更新日志校验与 `updates.json` 生成分别由 `scripts/bump_version.py`、`scripts/build_changelog.py`、`scripts/make_update_feed.py` 完成，规则见 `Packages/AppUpdateKit/README.md`。
 
 ## 实现边界
 

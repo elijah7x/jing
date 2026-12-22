@@ -44,7 +44,7 @@ final class JingPreferences {
     private static let backdropOpacityKey = "windowBackdropOpacity"
     private static let autoUpdateKey = "autoUpdateEnabled"
 
-    /// Check for updates on launch and periodically. This never installs anything by itself.
+    /// Check for updates, download them in the background, and install them while Jing is idle or quits.
     var autoUpdateEnabled: Bool {
         didSet {
             UserDefaults.standard.set(autoUpdateEnabled, forKey: Self.autoUpdateKey)

@@ -1,0 +1,781 @@
+{
+  "schema_version": 1,
+  "client_parse_cases": [
+    {
+      "id": "client_two_part_legacy_0_6",
+      "version": "0.6",
+      "build": "5",
+      "valid": true,
+      "normalized_marketing": "0.6.0",
+      "channel": "stable",
+      "prerelease_number": null
+    },
+    {
+      "id": "client_two_part_legacy_1_0",
+      "version": "1.0",
+      "build": "1",
+      "valid": true,
+      "normalized_marketing": "1.0.0",
+      "channel": "stable",
+      "prerelease_number": null
+    },
+    {
+      "id": "client_three_part_stable_0_6_0",
+      "version": "0.6.0",
+      "build": "5",
+      "valid": true,
+      "normalized_marketing": "0.6.0",
+      "channel": "stable",
+      "prerelease_number": null
+    },
+    {
+      "id": "client_three_part_stable_zero",
+      "version": "0.0.0",
+      "build": "1",
+      "valid": true,
+      "normalized_marketing": "0.0.0",
+      "channel": "stable",
+      "prerelease_number": null
+    },
+    {
+      "id": "client_three_part_stable_multidigit",
+      "version": "10.20.30",
+      "build": "420",
+      "valid": true,
+      "normalized_marketing": "10.20.30",
+      "channel": "stable",
+      "prerelease_number": null
+    },
+    {
+      "id": "client_v_prefix_stable",
+      "version": "v0.6.0",
+      "build": "5",
+      "valid": true,
+      "normalized_marketing": "0.6.0",
+      "channel": "stable",
+      "prerelease_number": null
+    },
+    {
+      "id": "client_preview_1",
+      "version": "0.7.0-preview.1",
+      "build": "12",
+      "valid": true,
+      "normalized_marketing": "0.7.0",
+      "channel": "preview",
+      "prerelease_number": 1
+    },
+    {
+      "id": "client_preview_10",
+      "version": "0.7.0-preview.10",
+      "build": "20",
+      "valid": true,
+      "normalized_marketing": "0.7.0",
+      "channel": "preview",
+      "prerelease_number": 10
+    },
+    {
+      "id": "client_beta_1",
+      "version": "0.7.0-beta.1",
+      "build": "11",
+      "valid": true,
+      "normalized_marketing": "0.7.0",
+      "channel": "beta",
+      "prerelease_number": 1
+    },
+    {
+      "id": "client_beta_12",
+      "version": "2.1.0-beta.12",
+      "build": "99",
+      "valid": true,
+      "normalized_marketing": "2.1.0",
+      "channel": "beta",
+      "prerelease_number": 12
+    },
+    {
+      "id": "client_reject_leading_zero_major",
+      "version": "01.2.3",
+      "build": "1",
+      "valid": false,
+      "normalized_marketing": null,
+      "channel": null,
+      "prerelease_number": null
+    },
+    {
+      "id": "client_reject_leading_zero_minor",
+      "version": "1.02.3",
+      "build": "1",
+      "valid": false,
+      "normalized_marketing": null,
+      "channel": null,
+      "prerelease_number": null
+    },
+    {
+      "id": "client_reject_leading_zero_patch",
+      "version": "1.2.03",
+      "build": "1",
+      "valid": false,
+      "normalized_marketing": null,
+      "channel": null,
+      "prerelease_number": null
+    },
+    {
+      "id": "client_reject_leading_zero_two_part",
+      "version": "0.06",
+      "build": "5",
+      "valid": false,
+      "normalized_marketing": null,
+      "channel": null,
+      "prerelease_number": null
+    },
+    {
+      "id": "client_reject_leading_zero_preview_num",
+      "version": "1.0.0-preview.01",
+      "build": "1",
+      "valid": false,
+      "normalized_marketing": null,
+      "channel": null,
+      "prerelease_number": null
+    },
+    {
+      "id": "client_reject_leading_zero_beta_num",
+      "version": "1.0.0-beta.02",
+      "build": "1",
+      "valid": false,
+      "normalized_marketing": null,
+      "channel": null,
+      "prerelease_number": null
+    },
+    {
+      "id": "client_four_part_accepted",
+      "version": "1.2.3.4",
+      "build": "1",
+      "valid": true,
+      "normalized_marketing": "1.2.3.4",
+      "channel": "stable",
+      "prerelease_number": null
+    },
+    {
+      "id": "client_four_part_trailing_zero_accepted",
+      "version": "0.6.0.0",
+      "build": "5",
+      "valid": true,
+      "normalized_marketing": "0.6.0.0",
+      "channel": "stable",
+      "prerelease_number": null
+    },
+    {
+      "id": "client_reject_suffix_alpha",
+      "version": "1.0.0-alpha.1",
+      "build": "1",
+      "valid": false,
+      "normalized_marketing": null,
+      "channel": null,
+      "prerelease_number": null
+    },
+    {
+      "id": "client_reject_suffix_rc",
+      "version": "1.0.0-rc.1",
+      "build": "1",
+      "valid": false,
+      "normalized_marketing": null,
+      "channel": null,
+      "prerelease_number": null
+    },
+    {
+      "id": "client_reject_beta_zero",
+      "version": "1.0.0-beta.0",
+      "build": "1",
+      "valid": false,
+      "normalized_marketing": null,
+      "channel": null,
+      "prerelease_number": null
+    },
+    {
+      "id": "client_reject_preview_zero",
+      "version": "1.0.0-preview.0",
+      "build": "1",
+      "valid": false,
+      "normalized_marketing": null,
+      "channel": null,
+      "prerelease_number": null
+    },
+    {
+      "id": "client_reject_bare_beta",
+      "version": "1.0.0-beta",
+      "build": "1",
+      "valid": false,
+      "normalized_marketing": null,
+      "channel": null,
+      "prerelease_number": null
+    },
+    {
+      "id": "client_reject_extra_prerelease_segment",
+      "version": "1.0.0-preview.1.2",
+      "build": "1",
+      "valid": false,
+      "normalized_marketing": null,
+      "channel": null,
+      "prerelease_number": null
+    },
+    {
+      "id": "client_reject_nonnumeric_prerelease_number",
+      "version": "1.0.0-beta.abc",
+      "build": "1",
+      "valid": false,
+      "normalized_marketing": null,
+      "channel": null,
+      "prerelease_number": null
+    },
+    {
+      "id": "client_reject_empty_prerelease_suffix",
+      "version": "1.0.0-",
+      "build": "1",
+      "valid": false,
+      "normalized_marketing": null,
+      "channel": null,
+      "prerelease_number": null
+    },
+    {
+      "id": "client_build_zero_accepted",
+      "version": "1.0.0",
+      "build": "0",
+      "valid": true,
+      "normalized_marketing": "1.0.0",
+      "channel": "stable",
+      "prerelease_number": null
+    },
+    {
+      "id": "client_reject_build_negative",
+      "version": "1.0.0",
+      "build": "-1",
+      "valid": false,
+      "normalized_marketing": null,
+      "channel": null,
+      "prerelease_number": null
+    },
+    {
+      "id": "client_reject_build_empty",
+      "version": "1.0.0",
+      "build": "",
+      "valid": false,
+      "normalized_marketing": null,
+      "channel": null,
+      "prerelease_number": null
+    },
+    {
+      "id": "client_reject_build_nonnumeric",
+      "version": "1.0.0",
+      "build": "abc",
+      "valid": false,
+      "normalized_marketing": null,
+      "channel": null,
+      "prerelease_number": null
+    },
+    {
+      "id": "client_reject_empty_version",
+      "version": "",
+      "build": "1",
+      "valid": false,
+      "normalized_marketing": null,
+      "channel": null,
+      "prerelease_number": null
+    }
+  ],
+  "release_strict_cases": [
+    {
+      "id": "release_valid_0_1_0",
+      "version": "0.1.0",
+      "build": "1",
+      "valid": true
+    },
+    {
+      "id": "release_valid_0_6_0",
+      "version": "0.6.0",
+      "build": "5",
+      "valid": true
+    },
+    {
+      "id": "release_valid_1_2_3",
+      "version": "1.2.3",
+      "build": "42",
+      "valid": true
+    },
+    {
+      "id": "release_valid_preview_1",
+      "version": "0.7.0-preview.1",
+      "build": "10",
+      "valid": true
+    },
+    {
+      "id": "release_valid_beta_1",
+      "version": "0.7.0-beta.1",
+      "build": "9",
+      "valid": true
+    },
+    {
+      "id": "release_valid_beta_12",
+      "version": "2.0.0-beta.12",
+      "build": "100",
+      "valid": true
+    },
+    {
+      "id": "release_reject_two_part_0_6",
+      "version": "0.6",
+      "build": "5",
+      "valid": false
+    },
+    {
+      "id": "release_reject_four_part",
+      "version": "1.2.3.4",
+      "build": "1",
+      "valid": false
+    },
+    {
+      "id": "release_reject_leading_zero_major",
+      "version": "01.2.3",
+      "build": "1",
+      "valid": false
+    },
+    {
+      "id": "release_reject_leading_zero_minor",
+      "version": "1.02.3",
+      "build": "1",
+      "valid": false
+    },
+    {
+      "id": "release_reject_leading_zero_patch",
+      "version": "1.2.03",
+      "build": "1",
+      "valid": false
+    },
+    {
+      "id": "release_reject_preview_zero",
+      "version": "1.2.3-preview.0",
+      "build": "1",
+      "valid": false
+    },
+    {
+      "id": "release_reject_beta_zero",
+      "version": "1.2.3-beta.0",
+      "build": "1",
+      "valid": false
+    },
+    {
+      "id": "release_reject_leading_zero_preview_num",
+      "version": "1.2.3-preview.01",
+      "build": "1",
+      "valid": false
+    },
+    {
+      "id": "release_reject_leading_zero_beta_num",
+      "version": "1.2.3-beta.02",
+      "build": "1",
+      "valid": false
+    },
+    {
+      "id": "release_reject_alpha_suffix",
+      "version": "1.2.3-alpha.1",
+      "build": "1",
+      "valid": false
+    },
+    {
+      "id": "release_reject_rc_suffix",
+      "version": "1.2.3-rc.1",
+      "build": "1",
+      "valid": false
+    },
+    {
+      "id": "release_reject_leading_v",
+      "version": "v1.2.3",
+      "build": "1",
+      "valid": false
+    },
+    {
+      "id": "release_reject_build_metadata_plus",
+      "version": "1.2.3+20261207",
+      "build": "1",
+      "valid": false
+    },
+    {
+      "id": "release_reject_build_zero",
+      "version": "1.2.3",
+      "build": "0",
+      "valid": false
+    },
+    {
+      "id": "release_reject_build_leading_zero",
+      "version": "1.2.3",
+      "build": "05",
+      "valid": false
+    },
+    {
+      "id": "release_reject_build_negative",
+      "version": "1.2.3",
+      "build": "-3",
+      "valid": false
+    },
+    {
+      "id": "release_reject_build_nonnumeric",
+      "version": "1.2.3",
+      "build": "abc",
+      "valid": false
+    }
+  ],
+  "ordering_cases": [
+    {
+      "id": "order_two_part_equals_three_part_same_build",
+      "lhs": { "version": "0.6", "build": "5" },
+      "rhs": { "version": "0.6.0", "build": "5" },
+      "expected": "eq"
+    },
+    {
+      "id": "order_two_part_lt_three_part_higher_build",
+      "lhs": { "version": "0.6", "build": "5" },
+      "rhs": { "version": "0.6.0", "build": "6" },
+      "expected": "lt"
+    },
+    {
+      "id": "order_three_part_higher_build_gt_two_part_numeric",
+      "lhs": { "version": "0.6.0", "build": "10" },
+      "rhs": { "version": "0.6", "build": "2" },
+      "expected": "gt"
+    },
+    {
+      "id": "order_beta_lt_preview_same_core",
+      "lhs": { "version": "0.6.0-beta.1", "build": "1" },
+      "rhs": { "version": "0.6.0-preview.1", "build": "1" },
+      "expected": "lt"
+    },
+    {
+      "id": "order_beta_high_build_lt_preview_low_build",
+      "lhs": { "version": "0.6.0-beta.9", "build": "99" },
+      "rhs": { "version": "0.6.0-preview.1", "build": "1" },
+      "expected": "lt"
+    },
+    {
+      "id": "order_preview_lt_stable_same_core",
+      "lhs": { "version": "0.6.0-preview.1", "build": "1" },
+      "rhs": { "version": "0.6.0", "build": "1" },
+      "expected": "lt"
+    },
+    {
+      "id": "order_preview_high_build_lt_stable_low_build",
+      "lhs": { "version": "0.6.0-preview.9", "build": "99" },
+      "rhs": { "version": "0.6.0", "build": "1" },
+      "expected": "lt"
+    },
+    {
+      "id": "order_beta_lt_stable_same_core",
+      "lhs": { "version": "0.6.0-beta.1", "build": "50" },
+      "rhs": { "version": "0.6.0", "build": "1" },
+      "expected": "lt"
+    },
+    {
+      "id": "order_stable_gt_preview_same_core",
+      "lhs": { "version": "0.6.0", "build": "1" },
+      "rhs": { "version": "0.6.0-preview.1", "build": "50" },
+      "expected": "gt"
+    },
+    {
+      "id": "order_prerelease_numeric_2_lt_10",
+      "lhs": { "version": "0.6.0-beta.2", "build": "5" },
+      "rhs": { "version": "0.6.0-beta.10", "build": "5" },
+      "expected": "lt"
+    },
+    {
+      "id": "order_preview_numeric_10_gt_2",
+      "lhs": { "version": "0.6.0-preview.10", "build": "5" },
+      "rhs": { "version": "0.6.0-preview.2", "build": "5" },
+      "expected": "gt"
+    },
+    {
+      "id": "order_build_numeric_2_lt_10",
+      "lhs": { "version": "0.6.0", "build": "2" },
+      "rhs": { "version": "0.6.0", "build": "10" },
+      "expected": "lt"
+    },
+    {
+      "id": "order_build_numeric_10_gt_2",
+      "lhs": { "version": "0.6.0", "build": "10" },
+      "rhs": { "version": "0.6.0", "build": "2" },
+      "expected": "gt"
+    },
+    {
+      "id": "order_prerelease_same_n_build_2_lt_10",
+      "lhs": { "version": "0.6.0-beta.1", "build": "2" },
+      "rhs": { "version": "0.6.0-beta.1", "build": "10" },
+      "expected": "lt"
+    },
+    {
+      "id": "order_minor_numeric_9_lt_10",
+      "lhs": { "version": "0.9.0", "build": "99" },
+      "rhs": { "version": "0.10.0", "build": "1" },
+      "expected": "lt"
+    },
+    {
+      "id": "order_next_patch_beta_gt_prev_stable",
+      "lhs": { "version": "0.6.1-beta.1", "build": "1" },
+      "rhs": { "version": "0.6.0", "build": "999" },
+      "expected": "gt"
+    },
+    {
+      "id": "order_next_major_beta_gt_prev_minor",
+      "lhs": { "version": "1.0.0-beta.1", "build": "1" },
+      "rhs": { "version": "0.9.9", "build": "500" },
+      "expected": "gt"
+    },
+    {
+      "id": "order_identical_preview_eq",
+      "lhs": { "version": "0.6.0-preview.2", "build": "7" },
+      "rhs": { "version": "0.6.0-preview.2", "build": "7" },
+      "expected": "eq"
+    }
+  ],
+  "channel_push_cases": [
+    {
+      "id": "push_stable_channel_accepts_github_stable",
+      "installed": { "version": "1.0.0", "build": "5" },
+      "candidate": { "version": "1.1.0", "build": "6", "source": "github_releases", "github_prerelease": false },
+      "selected_channel": "stable",
+      "should_offer": true
+    },
+    {
+      "id": "push_stable_channel_rejects_github_preview",
+      "installed": { "version": "1.0.0", "build": "5" },
+      "candidate": { "version": "1.1.0-preview.1", "build": "6", "source": "github_releases", "github_prerelease": true },
+      "selected_channel": "stable",
+      "should_offer": false
+    },
+    {
+      "id": "push_stable_channel_rejects_github_beta",
+      "installed": { "version": "1.0.0", "build": "5" },
+      "candidate": { "version": "1.1.0-beta.1", "build": "6", "source": "github_releases", "github_prerelease": true },
+      "selected_channel": "stable",
+      "should_offer": false
+    },
+    {
+      "id": "push_preview_channel_accepts_github_stable",
+      "installed": { "version": "1.0.0", "build": "5" },
+      "candidate": { "version": "1.1.0", "build": "6", "source": "github_releases", "github_prerelease": false },
+      "selected_channel": "preview",
+      "should_offer": true
+    },
+    {
+      "id": "push_preview_channel_accepts_github_preview",
+      "installed": { "version": "1.0.0", "build": "5" },
+      "candidate": { "version": "1.1.0-preview.1", "build": "6", "source": "github_releases", "github_prerelease": true },
+      "selected_channel": "preview",
+      "should_offer": true
+    },
+    {
+      "id": "push_preview_channel_rejects_github_beta",
+      "installed": { "version": "1.0.0", "build": "5" },
+      "candidate": { "version": "1.1.0-beta.1", "build": "6", "source": "github_releases", "github_prerelease": true },
+      "selected_channel": "preview",
+      "should_offer": false
+    },
+    {
+      "id": "push_beta_channel_accepts_github_stable",
+      "installed": { "version": "1.0.0", "build": "5" },
+      "candidate": { "version": "1.1.0", "build": "6", "source": "github_releases", "github_prerelease": false },
+      "selected_channel": "beta",
+      "should_offer": true
+    },
+    {
+      "id": "push_beta_channel_accepts_github_preview",
+      "installed": { "version": "1.0.0", "build": "5" },
+      "candidate": { "version": "1.1.0-preview.1", "build": "6", "source": "github_releases", "github_prerelease": true },
+      "selected_channel": "beta",
+      "should_offer": true
+    },
+    {
+      "id": "push_beta_channel_accepts_github_beta",
+      "installed": { "version": "1.0.0", "build": "5" },
+      "candidate": { "version": "1.1.0-beta.1", "build": "6", "source": "github_releases", "github_prerelease": true },
+      "selected_channel": "beta",
+      "should_offer": true
+    },
+    {
+      "id": "push_no_offer_equal_version_and_build",
+      "installed": { "version": "1.0.0", "build": "5" },
+      "candidate": { "version": "1.0.0", "build": "5", "source": "static_feed", "github_prerelease": null },
+      "selected_channel": "stable",
+      "should_offer": false
+    },
+    {
+      "id": "push_no_offer_legacy_two_part_equal",
+      "installed": { "version": "0.6", "build": "5" },
+      "candidate": { "version": "0.6.0", "build": "5", "source": "static_feed", "github_prerelease": null },
+      "selected_channel": "stable",
+      "should_offer": false
+    },
+    {
+      "id": "push_no_downgrade_older_version",
+      "installed": { "version": "1.1.0", "build": "10" },
+      "candidate": { "version": "1.0.0", "build": "12", "source": "static_feed", "github_prerelease": null },
+      "selected_channel": "stable",
+      "should_offer": false
+    },
+    {
+      "id": "push_no_downgrade_stable_to_preview_same_core",
+      "installed": { "version": "1.0.0", "build": "10" },
+      "candidate": { "version": "1.0.0-preview.2", "build": "11", "source": "github_releases", "github_prerelease": true },
+      "selected_channel": "preview",
+      "should_offer": false
+    },
+    {
+      "id": "push_no_downgrade_preview_to_beta_same_core",
+      "installed": { "version": "1.0.0-preview.1", "build": "8" },
+      "candidate": { "version": "1.0.0-beta.5", "build": "9", "source": "github_releases", "github_prerelease": true },
+      "selected_channel": "beta",
+      "should_offer": false
+    },
+    {
+      "id": "push_no_downgrade_lower_build_same_version",
+      "installed": { "version": "1.0.0", "build": "10" },
+      "candidate": { "version": "1.0.0", "build": "9", "source": "static_feed", "github_prerelease": null },
+      "selected_channel": "stable",
+      "should_offer": false
+    },
+    {
+      "id": "push_offer_higher_build_same_version",
+      "installed": { "version": "1.0.0", "build": "9" },
+      "candidate": { "version": "1.0.0", "build": "10", "source": "static_feed", "github_prerelease": null },
+      "selected_channel": "stable",
+      "should_offer": true
+    },
+    {
+      "id": "push_graduate_beta_to_preview",
+      "installed": { "version": "1.0.0-beta.2", "build": "4" },
+      "candidate": { "version": "1.0.0-preview.1", "build": "5", "source": "github_releases", "github_prerelease": true },
+      "selected_channel": "beta",
+      "should_offer": true
+    },
+    {
+      "id": "push_graduate_preview_to_stable_static_feed",
+      "installed": { "version": "1.0.0-preview.2", "build": "5" },
+      "candidate": { "version": "1.0.0", "build": "6", "source": "static_feed", "github_prerelease": null },
+      "selected_channel": "preview",
+      "should_offer": true
+    },
+    {
+      "id": "push_static_feed_valid_stable_on_stable_channel",
+      "installed": { "version": "1.0.0", "build": "5" },
+      "candidate": { "version": "1.1.0", "build": "6", "source": "static_feed", "github_prerelease": null },
+      "selected_channel": "stable",
+      "should_offer": true
+    },
+    {
+      "id": "push_static_feed_valid_stable_on_beta_channel",
+      "installed": { "version": "1.0.0-beta.1", "build": "3" },
+      "candidate": { "version": "1.0.0", "build": "6", "source": "static_feed", "github_prerelease": null },
+      "selected_channel": "beta",
+      "should_offer": true
+    },
+    {
+      "id": "push_static_feed_rejects_preview_on_stable_channel",
+      "installed": { "version": "1.0.0", "build": "5" },
+      "candidate": { "version": "1.1.0-preview.1", "build": "6", "source": "static_feed", "github_prerelease": null },
+      "selected_channel": "stable",
+      "should_offer": false
+    },
+    {
+      "id": "push_static_feed_rejects_preview_on_preview_channel",
+      "installed": { "version": "1.0.0", "build": "5" },
+      "candidate": { "version": "1.1.0-preview.1", "build": "6", "source": "static_feed", "github_prerelease": null },
+      "selected_channel": "preview",
+      "should_offer": false
+    },
+    {
+      "id": "push_static_feed_rejects_beta_on_beta_channel",
+      "installed": { "version": "1.0.0", "build": "5" },
+      "candidate": { "version": "1.1.0-beta.1", "build": "6", "source": "static_feed", "github_prerelease": null },
+      "selected_channel": "beta",
+      "should_offer": false
+    },
+    {
+      "id": "push_mismatch_stable_version_gh_prerelease_true_on_stable",
+      "installed": { "version": "1.0.0", "build": "5" },
+      "candidate": { "version": "1.1.0", "build": "6", "source": "github_releases", "github_prerelease": true },
+      "selected_channel": "stable",
+      "should_offer": false
+    },
+    {
+      "id": "push_mismatch_stable_version_gh_prerelease_true_on_preview",
+      "installed": { "version": "1.0.0", "build": "5" },
+      "candidate": { "version": "1.1.0", "build": "6", "source": "github_releases", "github_prerelease": true },
+      "selected_channel": "preview",
+      "should_offer": false
+    },
+    {
+      "id": "push_mismatch_stable_version_gh_prerelease_true_on_beta",
+      "installed": { "version": "1.0.0", "build": "5" },
+      "candidate": { "version": "1.1.0", "build": "6", "source": "github_releases", "github_prerelease": true },
+      "selected_channel": "beta",
+      "should_offer": false
+    },
+    {
+      "id": "push_mismatch_preview_version_gh_prerelease_false_on_stable",
+      "installed": { "version": "1.0.0", "build": "5" },
+      "candidate": { "version": "1.1.0-preview.1", "build": "6", "source": "github_releases", "github_prerelease": false },
+      "selected_channel": "stable",
+      "should_offer": false
+    },
+    {
+      "id": "push_mismatch_preview_version_gh_prerelease_false_on_preview",
+      "installed": { "version": "1.0.0", "build": "5" },
+      "candidate": { "version": "1.1.0-preview.1", "build": "6", "source": "github_releases", "github_prerelease": false },
+      "selected_channel": "preview",
+      "should_offer": false
+    },
+    {
+      "id": "push_mismatch_preview_version_gh_prerelease_false_on_beta",
+      "installed": { "version": "1.0.0", "build": "5" },
+      "candidate": { "version": "1.1.0-preview.1", "build": "6", "source": "github_releases", "github_prerelease": false },
+      "selected_channel": "beta",
+      "should_offer": false
+    },
+    {
+      "id": "push_mismatch_beta_version_gh_prerelease_false_on_stable",
+      "installed": { "version": "1.0.0", "build": "5" },
+      "candidate": { "version": "1.1.0-beta.1", "build": "6", "source": "github_releases", "github_prerelease": false },
+      "selected_channel": "stable",
+      "should_offer": false
+    },
+    {
+      "id": "push_mismatch_beta_version_gh_prerelease_false_on_preview",
+      "installed": { "version": "1.0.0", "build": "5" },
+      "candidate": { "version": "1.1.0-beta.1", "build": "6", "source": "github_releases", "github_prerelease": false },
+      "selected_channel": "preview",
+      "should_offer": false
+    },
+    {
+      "id": "push_mismatch_beta_version_gh_prerelease_false_on_beta",
+      "installed": { "version": "1.0.0", "build": "5" },
+      "candidate": { "version": "1.1.0-beta.1", "build": "6", "source": "github_releases", "github_prerelease": false },
+      "selected_channel": "beta",
+      "should_offer": false
+    },
+    {
+      "id": "push_reject_unsupported_alpha_on_beta",
+      "installed": { "version": "1.0.0", "build": "5" },
+      "candidate": { "version": "1.1.0-alpha.1", "build": "6", "source": "github_releases", "github_prerelease": true },
+      "selected_channel": "beta",
+      "should_offer": false
+    },
+    {
+      "id": "push_reject_unsupported_rc_on_preview",
+      "installed": { "version": "1.0.0", "build": "5" },
+      "candidate": { "version": "1.1.0-rc.1", "build": "6", "source": "github_releases", "github_prerelease": true },
+      "selected_channel": "preview",
+      "should_offer": false
+    },
+    {
+      "id": "push_reject_beta_zero_on_beta",
+      "installed": { "version": "1.0.0", "build": "5" },
+      "candidate": { "version": "1.1.0-beta.0", "build": "6", "source": "github_releases", "github_prerelease": true },
+      "selected_channel": "beta",
+      "should_offer": false
+    }
+  ]
+}

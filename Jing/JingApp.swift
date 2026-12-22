@@ -44,6 +44,7 @@ final class JingAppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         MainActor.assumeIsolated {
             JingRelaunchState.markTerminating()
+            JingUpdates.installOnQuit()
         }
     }
 }

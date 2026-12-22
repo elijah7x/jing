@@ -86,6 +86,22 @@
         }
       }
     },
+    "%@ 已就绪，重启后生效": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ is ready. Restart Jing to finish updating"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 已就绪，重启后生效"
+          }
+        }
+      }
+    },
     "%@ 旧版本 (%@)": {
       "localizations": {
         "en": {
@@ -550,22 +566,6 @@
       }
     },
     "Jing": {},
-    "Jing 会在后台向 GitHub 查询最新版本，仅在你点击后才会安装": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Jing checks GitHub for updates in the background and installs only when you choose to"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Jing 会在后台向 GitHub 查询最新版本，仅在你点击后才会安装"
-          }
-        }
-      }
-    },
     "Jing 包含基于 GPL-3.0 协议的 Mole 修改版源码子集，具体修改说明见 Vendor/README.md。": {
       "localizations": {
         "en": {
@@ -594,6 +594,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Jing 应用图标"
+          }
+        }
+      }
+    },
+    "Jing 未能退出，更新尚未安装": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Jing couldn’t quit, so the update wasn’t installed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Jing 未能退出，更新尚未安装"
           }
         }
       }
@@ -840,6 +856,38 @@
         }
       }
     },
+    "下载中…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Downloading…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下载中…"
+          }
+        }
+      }
+    },
+    "下载更新": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download Update"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下载更新"
+          }
+        }
+      }
+    },
     "下载进度": {
       "localizations": {
         "en": {
@@ -952,18 +1000,18 @@
         }
       }
     },
-    "仅在点击「检查更新」时向 GitHub 查询最新版本，点击后才会安装": {
+    "仅在点击「检查更新」时查询新版本，由你决定何时下载和安装": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Checks GitHub only when you click Check for Updates, and installs only when you choose to"
+            "value": "Checks only when you click “Check for Updates”. You decide when to download and install"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "仅在点击「检查更新」时向 GitHub 查询最新版本，点击后才会安装"
+            "value": "仅在点击「检查更新」时查询新版本，由你决定何时下载和安装"
           }
         }
       }
@@ -1092,6 +1140,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "企业微信"
+          }
+        }
+      }
+    },
+    "优化改进": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refinements"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "优化改进"
           }
         }
       }
@@ -1860,22 +1924,6 @@
         }
       }
     },
-    "发现新版本 %@": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "New version %@ available"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "发现新版本 %@"
-          }
-        }
-      }
-    },
     "发现新版本 %@ · %@": {
       "localizations": {
         "en": {
@@ -2336,6 +2384,22 @@
         }
       }
     },
+    "在后台下载新版本，并在退出 Jing 或窗口关闭且空闲时安装": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Downloads new versions in the background and installs them when you quit Jing, or when its window is closed and nothing is running"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在后台下载新版本，并在退出 Jing 或窗口关闭且空闲时安装"
+          }
+        }
+      }
+    },
     "在左侧列表中开启 Jing 的访达权限": {
       "localizations": {
         "en": {
@@ -2716,22 +2780,6 @@
         }
       }
     },
-    "安全连接验证失败": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Secure connection verification failed"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "安全连接验证失败"
-          }
-        }
-      }
-    },
     "安装中…": {
       "localizations": {
         "en": {
@@ -2760,86 +2808,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "安装包"
-          }
-        }
-      }
-    },
-    "安装包下载未完成": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Installer download incomplete"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "安装包下载未完成"
-          }
-        }
-      }
-    },
-    "安装包中未找到有效的 Jing.app": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Valid Jing.app not found in installer"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "安装包中未找到有效的 Jing.app"
-          }
-        }
-      }
-    },
-    "安装包大小校验失败": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Installer size verification failed"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "安装包大小校验失败"
-          }
-        }
-      }
-    },
-    "安装包摘要校验失败": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Installer checksum verification failed"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "安装包摘要校验失败"
-          }
-        }
-      }
-    },
-    "安装包版本不高于当前版本": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Installer version is not newer than the current version"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "安装包版本不高于当前版本"
           }
         }
       }
@@ -3604,6 +3572,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "已是最新版本"
+          }
+        }
+      }
+    },
+    "已更新到 %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Updated to %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已更新到 %@"
           }
         }
       }
@@ -4616,6 +4600,22 @@
         }
       }
     },
+    "当前版本不支持应用内更新": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This build can’t update itself"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前版本不支持应用内更新"
+          }
+        }
+      }
+    },
     "当前用户无权清理": {
       "localizations": {
         "en": {
@@ -4648,18 +4648,18 @@
         }
       }
     },
-    "当前账户没有应用所在目录的写入权限，无法更新": {
+    "当前账户没有应用所在目录的写入权限，请从下载页面手动更新": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Cannot update: current account lacks write access to the app's folder"
+            "value": "Your account can’t change the folder Jing is in. Get the update from the download page"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "当前账户没有应用所在目录的写入权限，无法更新"
+            "value": "当前账户没有应用所在目录的写入权限，请从下载页面手动更新"
           }
         }
       }
@@ -4820,6 +4820,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "手动管理，仅展示，共 %@以上"
+          }
+        }
+      }
+    },
+    "打开下载页面": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Download Page"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开下载页面"
           }
         }
       }
@@ -5224,66 +5240,34 @@
         }
       }
     },
-    "新版应用信息无效": {
+    "新功能": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Updated app bundle metadata is invalid"
+            "value": "New features"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "新版应用信息无效"
+            "value": "新功能"
           }
         }
       }
     },
-    "新版应用未通过系统安全评估": {
+    "新版本正在发布中，请稍后再试": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Updated app did not pass macOS security assessment"
+            "value": "A new version is still being published. Try again later"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "新版应用未通过系统安全评估"
-          }
-        }
-      }
-    },
-    "新版应用签名校验失败": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Updated app code signature verification failed"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "新版应用签名校验失败"
-          }
-        }
-      }
-    },
-    "新版应用身份不匹配": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Updated app identity does not match"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "新版应用身份不匹配"
+            "value": "新版本正在发布中，请稍后再试"
           }
         }
       }
@@ -5304,50 +5288,18 @@
         }
       }
     },
-    "无法启动更新安装程序": {
+    "无法检查更新，请稍后再试": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Could not launch update installer"
+            "value": "Couldn’t check for updates. Try again later"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "无法启动更新安装程序"
-          }
-        }
-      }
-    },
-    "无法复制新版应用": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Could not copy updated app"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无法复制新版应用"
-          }
-        }
-      }
-    },
-    "无法打开安装包映像": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Could not mount installer disk image"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无法打开安装包映像"
+            "value": "无法检查更新，请稍后再试"
           }
         }
       }
@@ -5400,22 +5352,6 @@
         }
       }
     },
-    "旧版本退出超时，未能完成更新安装": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Previous version timed out while quitting; could not finish installing update"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "旧版本退出超时，未能完成更新安装"
-          }
-        }
-      }
-    },
     "暂无保护规则，可在扫描结果行右侧点击盾牌添加": {
       "localizations": {
         "en": {
@@ -5464,22 +5400,6 @@
         }
       }
     },
-    "暂未找到已发布版本，或更新源不可访问": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No published release found, or update source is unreachable"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "暂未找到已发布版本，或更新源不可访问"
-          }
-        }
-      }
-    },
     "更厚实": {
       "localizations": {
         "en": {
@@ -5496,18 +5416,18 @@
         }
       }
     },
-    "更新信息解析失败": {
+    "更新下载未完成，请稍后再试": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Could not parse update metadata"
+            "value": "The update didn’t finish downloading. Try again later"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "更新信息解析失败"
+            "value": "更新下载未完成，请稍后再试"
           }
         }
       }
@@ -5528,34 +5448,50 @@
         }
       }
     },
-    "更新失败且恢复原位未成功，旧版已保留在 %@": {
+    "更新内容": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Update failed and automatic rollback did not succeed; previous version kept at %@"
+            "value": "What’s New"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "更新失败且恢复原位未成功，旧版已保留在 %@"
+            "value": "更新内容"
           }
         }
       }
     },
-    "更新失败，请稍后再试": {
+    "更新包未通过安全校验，已中止": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Update failed; please try again later"
+            "value": "The update didn’t pass security checks and was stopped"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "更新失败，请稍后再试"
+            "value": "更新包未通过安全校验，已中止"
+          }
+        }
+      }
+    },
+    "更新失败且未能恢复旧版，请从下载页面重新安装": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The update failed and the previous version couldn’t be restored. Reinstall Jing from the download page"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新失败且未能恢复旧版，请从下载页面重新安装"
           }
         }
       }
@@ -5576,34 +5512,34 @@
         }
       }
     },
-    "更新安装未完成，已恢复原版本": {
+    "更新安装未完成，请稍后再试": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Update installation did not finish; previous version was restored"
+            "value": "The update wasn’t installed. Try again later"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "更新安装未完成，已恢复原版本"
+            "value": "更新安装未完成，请稍后再试"
           }
         }
       }
     },
-    "更新校验或解压超时，请稍后再试": {
+    "更新通道": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Update verification or extraction timed out; please try again later"
+            "value": "Update Channel"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "更新校验或解压超时，请稍后再试"
+            "value": "更新通道"
           }
         }
       }
@@ -5816,38 +5752,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "未开启完全磁盘访问，结果不完整"
-          }
-        }
-      }
-    },
-    "未找到可用的安装包": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No compatible installer found"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "未找到可用的安装包"
-          }
-        }
-      }
-    },
-    "未找到可用的正式版本": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No official release available"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "未找到可用的正式版本"
           }
         }
       }
@@ -6092,18 +5996,18 @@
         }
       }
     },
-    "正在下载 %@ · %lld%%": {
+    "正在下载更新 · %lld%%": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Downloading %1$@ · %2$lld%%"
+            "value": "Downloading update · %lld%%"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在下载 %1$@ · %2$lld%%"
+            "value": "正在下载更新 · %lld%%"
           }
         }
       }
@@ -6152,6 +6056,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在复核并移至废纸篓（%1$lld/%2$lld）"
+          }
+        }
+      }
+    },
+    "正在安装更新…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installing update…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在安装更新…"
           }
         }
       }
@@ -6284,18 +6204,18 @@
         }
       }
     },
-    "正在校验并安装 %@…": {
+    "正在校验更新…": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Verifying and installing %@…"
+            "value": "Verifying update…"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在校验并安装 %@…"
+            "value": "正在校验更新…"
           }
         }
       }
@@ -6744,6 +6664,22 @@
         }
       }
     },
+    "测试版": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Beta"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "测试版"
+          }
+        }
+      }
+    },
     "清理": {
       "localizations": {
         "en": {
@@ -6916,22 +6852,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "点按开始配置权限，或将图标拖入系统设置隐私列表"
-          }
-        }
-      }
-    },
-    "版本号格式无效": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Invalid version format"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "版本号格式无效"
           }
         }
       }
@@ -7264,6 +7184,22 @@
         }
       }
     },
+    "稳定版": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stable"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "稳定版"
+          }
+        }
+      }
+    },
     "窗口透明度": {
       "localizations": {
         "en": {
@@ -7276,22 +7212,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "窗口透明度"
-          }
-        }
-      }
-    },
-    "立即更新": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Update Now"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "立即更新"
           }
         }
       }
@@ -7600,54 +7520,6 @@
         }
       }
     },
-    "网络请求失败，请稍后再试": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Network request failed; please try again later"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "网络请求失败，请稍后再试"
-          }
-        }
-      }
-    },
-    "网络请求超时，请稍后再试": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Network request timed out; please try again later"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "网络请求超时，请稍后再试"
-          }
-        }
-      }
-    },
-    "网络连接不可用，请检查网络后重试": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No network connection; check your connection and try again"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "网络连接不可用，请检查网络后重试"
-          }
-        }
-      }
-    },
     "聊天应用的图片与临时缓存，清理后旧文件需重新加载": {
       "localizations": {
         "en": {
@@ -7712,34 +7584,18 @@
         }
       }
     },
-    "自动检查": {
+    "自动更新": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Automatic"
+            "value": "Automatic Updates"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "自动检查"
-          }
-        }
-      }
-    },
-    "自动检查更新": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Check for Updates Automatically"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "自动检查更新"
+            "value": "自动更新"
           }
         }
       }
@@ -7964,38 +7820,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "请先等待当前操作完成后再安装更新"
-          }
-        }
-      }
-    },
-    "请将 Jing 放入「应用程序」文件夹后再更新": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Move Jing to the Applications folder before updating"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请将 Jing 放入「应用程序」文件夹后再更新"
-          }
-        }
-      }
-    },
-    "请求失败（HTTP %lld）": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Request failed (HTTP %lld)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请求失败（HTTP %lld）"
           }
         }
       }
@@ -8480,6 +8304,22 @@
         }
       }
     },
+    "重启并更新": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restart to Update"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重启并更新"
+          }
+        }
+      }
+    },
     "重复目标路径，已合并跳过": {
       "localizations": {
         "en": {
@@ -8604,6 +8444,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "钉钉"
+          }
+        }
+      }
+    },
+    "问题修复": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bug fixes"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "问题修复"
           }
         }
       }
@@ -8812,6 +8668,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "项目正在使用中，请退出相关应用后重试"
+          }
+        }
+      }
+    },
+    "预览版": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preview"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预览版"
+          }
+        }
+      }
+    },
+    "预览版和测试版会更早收到新功能，但可能不够稳定": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preview and Beta get new features earlier but may be less stable"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预览版和测试版会更早收到新功能，但可能不够稳定"
           }
         }
       }

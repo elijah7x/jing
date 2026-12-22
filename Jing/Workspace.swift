@@ -179,7 +179,7 @@ struct Workspace: View {
                     navigationDisabled: model.busy,
                     settingsActive: showingSettings,
                     settingsAlert: !allPermissionsGranted,
-                    updateAvailable: JingUpdater.shared.hasAvailableUpdate,
+                    updateAvailable: JingUpdates.hasAvailableUpdate,
                     onSelectPage: { switchPage(to: $0) },
                     onToggleSettings: {
                         setSettingsPresented(!showingSettings)
@@ -322,13 +322,6 @@ struct Workspace: View {
                     }
                     permissions.restoreAfterRelaunchIfNeeded(snapshot: snapshot)
                 }
-                if case .failed = JingUpdater.shared.phase {
-                    var tx = Transaction()
-                    tx.disablesAnimations = true
-                    withTransaction(tx) {
-                        showingSettings = true
-                    }
-                }
                 JingRelaunchState.recordWorkspace(showingSettings: showingSettings, page: model.page)
                 lastActiveRefresh = .now
             } else {
@@ -339,7 +332,11 @@ struct Workspace: View {
                 model.loadApps()
             }
             model.syncAutomaticTrashMonitoring(fullDiskAccessGranted: permissions.fullDiskAccessGranted)
-            syncAutomaticUpdates()
+            JingUpdates.start { [weak model] in
+                guard let model else { return false }
+                return !model.busy && !model.writing && !model.confirmationPresented && model.results.isEmpty
+                    && !NSApp.windows.contains { $0.isVisible && $0.canBecomeMain }
+            }
             syncCommandState()
         }
         .onDisappear {
@@ -360,8 +357,8 @@ struct Workspace: View {
         .onReceive(NotificationCenter.default.publisher(for: .jingSwitchToUninstall)) { _ in
             switchPage(to: .uninstall)
         }
-        .onChange(of: preferences.autoUpdateEnabled) { _, _ in
-            syncAutomaticUpdates()
+        .onChange(of: preferences.autoUpdateEnabled) { _, enabled in
+            JingUpdates.automaticUpdatesChanged(enabled: enabled)
         }
         .onChange(of: showingSettings) { _, isOpen in
             if isOpen {
@@ -589,10 +586,6 @@ struct Workspace: View {
         state.canSearch = !showingSettings && unobstructed && isDetailStage
         state.canRescan = state.canSearch && (model.page == .uninstall ? !model.writing : !model.busy)
         state.activePage = model.page
-    }
-
-    private func syncAutomaticUpdates() {
-        JingUpdater.shared.setAutomaticChecks(enabled: preferences.autoUpdateEnabled)
     }
 
     private func setSettingsPresented(_ open: Bool) {

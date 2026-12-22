@@ -68,9 +68,9 @@ bin/jing history --limit 10
 ## 隐私、网络与更新
 
 - **无遥测收集**：Jing 不收集任何使用统计、遥测数据或崩溃上报，也无需登录账号。
-- **更新检查**：唯一的自动网络请求是向 GitHub Releases API（`https://api.github.com/repos/elijah7x/jing/releases/latest`）查询最新版本（启动 8 秒后检查一次，运行期间每 6 小时检查一次），使用不保存 Cookie 与 URL 缓存的临时会话（ephemeral `URLSession`）。
-- **可随时关闭**：自动检查更新默认开启，可在**设置 → 关于 → 更新偏好**中关闭。
-- **手动触发安装**：未经用户点击，不会下载或安装任何内容。点击更新后，Jing 仅通过 HTTPS 从受信任的 GitHub 域名下载发行版 DMG，依次校验文件字节大小、SHA-256 摘要（若发行版元数据提供）、Bundle Identifier、更高版本号/构建号、Developer ID 代码签名以及 Gatekeeper（`spctl`）评估结果，全部通过后才替换应用包并重启。
+- **更新检查**：自动网络请求仅用于在启动后不久及运行期间每 6 小时检查新版本，并在有新版本时下载更新。Jing 读取 GitHub Pages（或 `raw.githubusercontent.com`）上公开的 `updates.json`，不可用时回退到 GitHub Releases API，使用不保存 Cookie 与 URL 缓存的临时会话（ephemeral `URLSession`），不发送设备标识、更新通道或使用数据。
+- **由你控制**：自动更新默认开启，可在**设置 → 关于 → 更新偏好**中关闭；关闭后仅在你点击时检查、下载和安装。同一位置可切换稳定版、预览版和测试版通道。
+- **校验后安装**：更新仅通过 HTTPS 从 GitHub 域名下载，依次校验文件大小、SHA-256 摘要、Bundle Identifier、版本号与构建号、Developer ID 代码签名及 Gatekeeper 评估结果，全部通过后才会替换应用。已校验的更新会在退出 Jing、点击**重启并更新**，或窗口关闭且空闲时安装，不会打断扫描、清理或卸载；替换失败时自动恢复旧版。
 
 ## 已知限制
 
@@ -86,7 +86,7 @@ bin/jing history --limit 10
 2. 按需移除 Jing 自身的偏好设置、缓存与状态文件：
    - `~/Library/Preferences/com.elijah7x.Jing.plist`
    - `~/Library/Caches/com.elijah7x.Jing`
-   - `~/Library/Application Support/Jing`（仅在更新替换失败记录错误时生成）
+   - `~/Library/Application Support/Jing`（已下载的更新）
    - `~/Library/Saved Application State/com.elijah7x.Jing.savedState`
 3. `~/.config/mole/whitelist`、`~/.cache/mole` 和 `~/Library/Logs/mole` 与 Mole CLI 共用；仅在你不使用 `mo` 且无需保留共享保护规则、缓存与日志时再行删除。
 
