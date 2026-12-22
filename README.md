@@ -26,9 +26,9 @@ In the app, Swift scanners in `JingCore` inspect caches, logs, developer artifac
 
 ## Download and install
 
-No prebuilt release is available yet. When releases are published, signed and notarized Apple Silicon DMG packages will appear on [GitHub Releases](https://github.com/elijah7x/jing/releases). Until then, build Jing from source (see [Building from source](#building-from-source)).
+Download the latest signed and notarized Apple Silicon DMG from [GitHub Releases](https://github.com/elijah7x/jing/releases), or build Jing from source (see [Building from source](#building-from-source)).
 
-Place `Jing.app` in `/Applications` so permission checks and in-app updates work as expected.
+Open the disk image and drag `Jing.app` to `/Applications` so permission checks and in-app updates work as expected.
 
 ## Permissions
 

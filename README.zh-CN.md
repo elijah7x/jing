@@ -26,7 +26,7 @@ Jing 是面向 macOS 的磁盘清理与应用卸载工具，提供原生 SwiftUI
 
 ## 下载与安装
 
-目前尚无预编译发行版可供下载。正式发布后，经签名与公证的 Apple Silicon DMG 安装包将发布在 [GitHub Releases](https://github.com/elijah7x/jing/releases)。在此之前，请从源码构建（见[从源码构建](#从源码构建)）。
+前往 [GitHub Releases](https://github.com/elijah7x/jing/releases) 下载最新的已签名并公证的 Apple Silicon DMG 安装包，也可以从源码构建（见[从源码构建](#从源码构建)）。
 
 安装时请将 `Jing.app` 放入 `/Applications`（应用程序文件夹），以保证系统权限识别与应用内更新正常工作。
 
