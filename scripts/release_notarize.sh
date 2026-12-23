@@ -289,7 +289,7 @@ PY
 }
 
 # Preflight (1): Required CLI tools.
-required_tools=(git python3 xcodegen xcodebuild codesign security diskutil lipo shasum ditto)
+required_tools=(git python3 xcodegen xcodebuild codesign security hdiutil lipo shasum ditto)
 if [[ "$skip_notarize" -eq 0 ]]; then
     required_tools+=(xcrun spctl)
 fi
@@ -499,7 +499,6 @@ PY
 
 release_dir="$artifacts_root/jing/${release_version}-${build_number}"
 derived_data="$release_dir/DerivedData"
-stage="$release_dir/DMG"
 dmg="$artifacts_root/Jing-${release_version}-${build_number}.dmg"
 app_receipt_path="$release_dir/notary-app-receipt.json"
 app_log_path="$release_dir/notary-app-log.json"
@@ -713,17 +712,9 @@ notarize_and_wait() {
 }
 
 package_and_sign_dmg() {
-    echo "==> Staging and creating ULMO DMG"
-    rm -rf "$stage"
-    mkdir -p "$stage"
-    ditto "$app" "$stage/Jing.app"
-    if [[ -f "$repo_root/LICENSE" ]]; then
-        cp "$repo_root/LICENSE" "$stage/LICENSE"
-    fi
-    ln -s /Applications "$stage/Applications"
-
+    echo "==> Creating the styled ULMO DMG"
     rm -f "$dmg"
-    diskutil image create from --format ULMO --volumeName "Jing" "$stage" "$dmg"
+    "$repo_root/scripts/package_dmg.sh" --app "$app" --output "$dmg"
 
     echo "==> Signing and verifying DMG"
     codesign --force --timestamp --sign "$identity" "$dmg"

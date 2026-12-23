@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### English
+
+#### Refinements
+
+- The installer window has a new look: raked sand leads Jing toward Applications.
+
+### 简体中文
+
+#### 优化改进
+
+- 安装窗口换了新设计：一片耙过的细沙，将 Jing 引向「应用程序」。
+
 ## [0.1.0] - 2026-12-22
 
 ### English
