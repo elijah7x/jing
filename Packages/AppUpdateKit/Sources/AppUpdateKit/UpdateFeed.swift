@@ -381,6 +381,12 @@ public enum UpdateSourceKind: Sendable, Equatable {
 }
 
 public enum UpdateFeedSelection {
+    private static let preferredGitHubDownloadHosts: Set<String> = [
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+    ]
+
     public static func newest(
         _ feeds: [UpdateFeed],
         newerThan current: AppVersion,
@@ -430,8 +436,19 @@ public enum UpdateFeedSelection {
                     mergedURLs.append(url)
                 }
             }
-            if mergedURLs.count > 1 {
-                chosen.fallbackDownloadURLs = Array(mergedURLs.dropFirst())
+            if !mergedURLs.isEmpty {
+                var preferredURLs: [URL] = []
+                var otherURLs: [URL] = []
+                for url in mergedURLs {
+                    if let host = url.host?.lowercased(), preferredGitHubDownloadHosts.contains(host) {
+                        preferredURLs.append(url)
+                    } else {
+                        otherURLs.append(url)
+                    }
+                }
+                let orderedURLs = preferredURLs + otherURLs
+                chosen.downloadURL = orderedURLs[0]
+                chosen.fallbackDownloadURLs = Array(orderedURLs.dropFirst())
             }
             if let existing = best, existing.version >= version { continue }
             best = (version, chosen)

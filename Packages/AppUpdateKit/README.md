@@ -108,6 +108,7 @@
    - 校验 GitHub 原生 `asset.digest`（`sha256:<64位小写hex>`）。若最新符合条件的资产尚无 `digest`，解析器返回 `pendingDigestVersions`，手动检查会在 `pendingDigestRetryDelay` 后重试一次，仍未就绪则进入 `.pendingDigest(AppVersion)` 状态而不误报“已是最新”。
 3. **跨源一致性与镜像合并（`UpdateFeedSelection.newest`）**：
    - 同一 `AppVersion` 来自多个来源（如静态 Feed 与 GitHub Releases）时，必须 `sha256` 与 `size` 完全一致才会合并其 `downloadURLs`（`fallbackDownloadURLs`）并取最严格的 `minimum_system_version`；若同一版本在不同源出现**校验和或文件大小冲突**，整组候选直接丢弃。
+   - 合并去重后的镜像列表优先排列 GitHub 规范下载域名（`github.com`、`objects.githubusercontent.com`、`release-assets.githubusercontent.com`），各组内保留原有相对顺序（纯非 GitHub 镜像列表保持原序）；下载阶段在仍有备用镜像时支持持续低速切换（见 `docs/installer-and-downloader-spec.md` §2.6），最后一个镜像或单源下载不因低速中断。
 4. **传输安全**：
    - 仅允许 `https://` 且默认端口 `443`（`port == nil || port == 443`）；
    - 下载地址与重定向目标必须落在 `allowedDownloadHosts` 白名单内；Feed 拉取采用同源重定向锁（`OriginPinnedRedirectDelegate`）；

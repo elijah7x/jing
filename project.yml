@@ -42,9 +42,9 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.elijah7x.Jing
         INFOPLIST_KEY_NSAppleEventsUsageDescription: Jing asks Finder to move the items you confirm to the Trash.
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.utilities
-        MARKETING_VERSION: "0.1.0"
+        MARKETING_VERSION: "0.1.1"
         JING_RELEASE_VERSION: "$(MARKETING_VERSION)"
-        CURRENT_PROJECT_VERSION: "3"
+        CURRENT_PROJECT_VERSION: "4"
         ENABLE_HARDENED_RUNTIME: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
       configs:

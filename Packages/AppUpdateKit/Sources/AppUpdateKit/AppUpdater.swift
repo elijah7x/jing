@@ -358,13 +358,16 @@ public final class AppUpdater {
                     try? fm.removeItem(at: stagedAppURL)
                 }
 
+                let hasRemainingMirror = index + 1 < candidateURLs.count
                 do {
                     _ = try await downloader.download(
                         UpdateDownloadRequest(
                             url: candidateURL,
                             destinationURL: dmgURL,
                             allowedHosts: config.allowedDownloadHosts,
-                            userAgent: userAgent
+                            userAgent: userAgent,
+                            throughputPolicy: hasRemainingMirror ? .defaultMirrorFailover : nil,
+                            hasFallbackMirror: hasRemainingMirror
                         )
                     ) { [weak self] fraction in
                         Task { @MainActor [weak self] in

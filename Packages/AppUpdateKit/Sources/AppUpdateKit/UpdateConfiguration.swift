@@ -189,36 +189,66 @@ public struct UpdateConfiguration: Sendable {
 
 // MARK: - Clean-room Downloader & Installer Contracts
 
+/// Sustained throughput floor policy used to fail over from a stalled or slow mirror
+/// when an alternative mirror remains.
+public struct UpdateDownloadThroughputPolicy: Equatable, Sendable {
+    public let gracePeriod: Duration
+    public let minimumBytesPerSecond: Double
+    public let minimumRemainingBytes: Int64
+
+    public init(
+        gracePeriod: Duration = .seconds(5),
+        minimumBytesPerSecond: Double = 256 * 1024,
+        minimumRemainingBytes: Int64 = 2 * 1024 * 1024
+    ) {
+        self.gracePeriod = gracePeriod
+        self.minimumBytesPerSecond = minimumBytesPerSecond
+        self.minimumRemainingBytes = minimumRemainingBytes
+    }
+
+    public static let defaultMirrorFailover = UpdateDownloadThroughputPolicy()
+}
+
 /// Input parameters for downloading an update artifact across one or more mirror URLs.
 public struct UpdateDownloadRequest: Equatable, Sendable {
     public let urls: [URL]
     public let destinationURL: URL
     public let allowedHosts: Set<String>
     public let userAgent: String
+    public let throughputPolicy: UpdateDownloadThroughputPolicy?
+    public let hasFallbackMirror: Bool
 
     public init(
         urls: [URL],
         destinationURL: URL,
         allowedHosts: Set<String>,
-        userAgent: String
+        userAgent: String,
+        throughputPolicy: UpdateDownloadThroughputPolicy? = nil,
+        hasFallbackMirror: Bool = false
     ) {
         self.urls = urls
         self.destinationURL = destinationURL
         self.allowedHosts = allowedHosts
         self.userAgent = userAgent
+        self.throughputPolicy = throughputPolicy
+        self.hasFallbackMirror = hasFallbackMirror
     }
 
     public init(
         url: URL,
         destinationURL: URL,
         allowedHosts: Set<String>,
-        userAgent: String
+        userAgent: String,
+        throughputPolicy: UpdateDownloadThroughputPolicy? = nil,
+        hasFallbackMirror: Bool = false
     ) {
         self.init(
             urls: [url],
             destinationURL: destinationURL,
             allowedHosts: allowedHosts,
-            userAgent: userAgent
+            userAgent: userAgent,
+            throughputPolicy: throughputPolicy,
+            hasFallbackMirror: hasFallbackMirror
         )
     }
 }

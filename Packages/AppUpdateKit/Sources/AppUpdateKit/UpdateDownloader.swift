@@ -2,6 +2,74 @@ import Darwin
 import Foundation
 import os
 
+/// Evaluates sustained rolling-window transfer throughput for a single mirror download.
+public struct UpdateThroughputTracker: Sendable {
+    private struct Sample: Sendable {
+        let instant: ContinuousClock.Instant
+        let totalBytes: Int64
+    }
+
+    public let policy: UpdateDownloadThroughputPolicy
+    public private(set) var baselineInstant: ContinuousClock.Instant?
+    public private(set) var baselineBytes: Int64 = 0
+    private var samples: [Sample] = []
+
+    public init(policy: UpdateDownloadThroughputPolicy) {
+        self.policy = policy
+    }
+
+    public mutating func recordProgress(
+        totalBytesWritten: Int64,
+        totalBytesExpectedToWrite: Int64,
+        at instant: ContinuousClock.Instant
+    ) -> Bool {
+        guard totalBytesWritten > 0 else { return false }
+        if baselineInstant == nil {
+            baselineInstant = instant
+            baselineBytes = totalBytesWritten
+            samples = [Sample(instant: instant, totalBytes: totalBytesWritten)]
+            return false
+        }
+
+        let sampleInterval = policy.gracePeriod > .zero ? (policy.gracePeriod / 10) : .zero
+        func appendSampleIfNeeded() {
+            guard let last = samples.last else {
+                samples.append(Sample(instant: instant, totalBytes: totalBytesWritten))
+                return
+            }
+            if last.instant.duration(to: instant) >= sampleInterval {
+                samples.append(Sample(instant: instant, totalBytes: totalBytesWritten))
+            }
+        }
+
+        let totalElapsed = baselineInstant!.duration(to: instant)
+        guard totalElapsed >= policy.gracePeriod else {
+            appendSampleIfNeeded()
+            return false
+        }
+
+        while samples.count >= 2,
+              samples[1].instant.duration(to: instant) >= policy.gracePeriod {
+            samples.removeFirst()
+        }
+
+        let anchor = samples[0]
+        appendSampleIfNeeded()
+
+        if totalBytesExpectedToWrite > 0,
+           (totalBytesExpectedToWrite - totalBytesWritten) < policy.minimumRemainingBytes {
+            return false
+        }
+
+        let elapsed = anchor.instant.duration(to: instant)
+        let seconds = Double(elapsed.components.seconds)
+            + Double(elapsed.components.attoseconds) / 1_000_000_000_000_000_000.0
+        guard seconds > 0 else { return false }
+        let deltaBytes = max(0, totalBytesWritten - anchor.totalBytes)
+        return (Double(deltaBytes) / seconds) < policy.minimumBytesPerSecond
+    }
+}
+
 /// Clean-room HTTPS artifact downloader with host pinning, redirect validation,
 /// progress throttling, atomic placement, cancellation cleanup, and sequential mirror fallback.
 public final class UpdateDownloader: UpdateDownloading, Sendable {
@@ -66,12 +134,16 @@ public final class UpdateDownloader: UpdateDownloading, Sendable {
                 continue
             }
 
+            let hasRemainingMirror = (index + 1 < request.urls.count) || request.hasFallbackMirror
+            let effectiveThroughputPolicy = hasRemainingMirror ? request.throughputPolicy : nil
+
             do {
                 try await downloadSingle(
                     url: candidateURL,
                     destinationURL: request.destinationURL,
                     normalizedAllowedHosts: normalizedAllowedHosts,
                     userAgent: request.userAgent,
+                    throughputPolicy: effectiveThroughputPolicy,
                     onProgress: onProgress
                 )
                 return UpdateDownloadResult(sourceURL: candidateURL, fileURL: request.destinationURL)
@@ -109,6 +181,7 @@ public final class UpdateDownloader: UpdateDownloading, Sendable {
         destinationURL: URL,
         normalizedAllowedHosts: Set<String>,
         userAgent: String,
+        throughputPolicy: UpdateDownloadThroughputPolicy?,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws {
         try Task.checkCancellation()
@@ -117,6 +190,7 @@ public final class UpdateDownloader: UpdateDownloading, Sendable {
             destinationURL: destinationURL,
             normalizedAllowedHosts: normalizedAllowedHosts,
             userAgent: userAgent,
+            throughputPolicy: throughputPolicy,
             onProgress: onProgress
         )
 
@@ -171,24 +245,29 @@ private final class SingleDownloadDelegate: NSObject, URLSessionDownloadDelegate
         var cancelled = false
         var lastReportedFraction: Double = 0.0
         var lastReportedInstant: ContinuousClock.Instant = .now
+        var throughputTracker: UpdateThroughputTracker?
     }
 
     private let destinationURL: URL
     private let normalizedAllowedHosts: Set<String>
     private let userAgent: String
     private let onProgress: @Sendable (Double) -> Void
-    private let state = OSAllocatedUnfairLock(initialState: State())
+    private let state: OSAllocatedUnfairLock<State>
 
     init(
         destinationURL: URL,
         normalizedAllowedHosts: Set<String>,
         userAgent: String,
+        throughputPolicy: UpdateDownloadThroughputPolicy?,
         onProgress: @escaping @Sendable (Double) -> Void
     ) {
         self.destinationURL = destinationURL
         self.normalizedAllowedHosts = normalizedAllowedHosts
         self.userAgent = userAgent
         self.onProgress = onProgress
+        var initialState = State()
+        initialState.throughputTracker = throughputPolicy.map(UpdateThroughputTracker.init(policy:))
+        self.state = OSAllocatedUnfairLock(initialState: initialState)
         super.init()
     }
 
@@ -306,14 +385,29 @@ private final class SingleDownloadDelegate: NSObject, URLSessionDownloadDelegate
         totalBytesWritten: Int64,
         totalBytesExpectedToWrite: Int64
     ) {
-        guard totalBytesExpectedToWrite > 0 else { return }
         if let httpResponse = downloadTask.response as? HTTPURLResponse,
            !(200...299).contains(httpResponse.statusCode) {
             return
         }
+
+        let now = ContinuousClock.now
+        let shouldAbortForLowThroughput = state.withLock { current -> Bool in
+            guard !current.finished && !current.cancelled else { return false }
+            return current.throughputTracker?.recordProgress(
+                totalBytesWritten: totalBytesWritten,
+                totalBytesExpectedToWrite: totalBytesExpectedToWrite,
+                at: now
+            ) ?? false
+        }
+
+        if shouldAbortForLowThroughput {
+            finishFailure(UpdateError.downloadFailed(statusCode: nil))
+            return
+        }
+
+        guard totalBytesExpectedToWrite > 0 else { return }
         let rawFraction = Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)
         let fraction = min(max(rawFraction, 0.0), 1.0)
-        let now = ContinuousClock.now
 
         let shouldEmit = state.withLock { current -> Bool in
             guard !current.finished && !current.cancelled else { return false }

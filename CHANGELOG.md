@@ -7,12 +7,14 @@
 #### Refinements
 
 - The installer window has a new look: raked sand leads Jing toward Applications.
+- In-app updates now switch mirrors automatically if a download stalls to a crawl.
 
 ### 简体中文
 
 #### 优化改进
 
 - 安装窗口换了新设计：一片耙过的细沙，将 Jing 引向「应用程序」。
+- 应用内更新在下载持续过慢时会自动切换备用源。
 
 ## [0.1.0] - 2026-12-22
 
